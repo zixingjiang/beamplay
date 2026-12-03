@@ -175,10 +175,33 @@ fn collect_body_glyphs(
     top: f32,
 ) -> Vec<Glyph> {
     let mut glyphs = Vec::new();
+    let page_chars = page_text.chars();
+    let mut chars_iter = page_chars.iter().peekable();
 
-    for ch in page_text.chars().iter() {
-        let Some(u) = ch.unicode_char() else {
-            continue;
+    while let Some(ch) = chars_iter.next() {
+        let raw = ch.unicode_value();
+        let u = if (0xD800..=0xDBFF).contains(&raw) {
+            // Reassemble UTF-16 surrogate pairs (e.g. `newpxmath` / `unicode-math` Plane-1 math symbols)
+            if let Some(next_ch) = chars_iter.peek() {
+                let lo = next_ch.unicode_value();
+                if (0xDC00..=0xDFFF).contains(&lo) {
+                    let _ = chars_iter.next();
+                    let cp = 0x10000 + ((raw - 0xD800) << 10) + (lo - 0xDC00);
+                    match char::from_u32(cp) {
+                        Some(c) => c,
+                        None => continue,
+                    }
+                } else {
+                    continue;
+                }
+            } else {
+                continue;
+            }
+        } else {
+            match char::from_u32(raw) {
+                Some(c) => c,
+                None => continue,
+            }
         };
         // Skip whitespace/control chars; reconstruct exact word spacing from glyph x-gaps
         if u.is_whitespace() || u.is_control() {
@@ -225,11 +248,63 @@ fn collect_body_glyphs(
     glyphs
 }
 
+fn normalize_math_alphanum(ch: char) -> Option<(char, TextStyle)> {
+    let cp = ch as u32;
+    // Mathematical Italic Latin (U+1D434..U+1D467)
+    if (0x1D434..=0x1D44D).contains(&cp) {
+        let c = char::from_u32('A' as u32 + (cp - 0x1D434))?;
+        return Some((c, TextStyle::Italic));
+    }
+    if (0x1D44E..=0x1D467).contains(&cp) {
+        let c = char::from_u32('a' as u32 + (cp - 0x1D44E))?;
+        return Some((c, TextStyle::Italic));
+    }
+    // Mathematical Bold Latin (U+1D400..U+1D433)
+    if (0x1D400..=0x1D419).contains(&cp) {
+        let c = char::from_u32('A' as u32 + (cp - 0x1D400))?;
+        return Some((c, TextStyle::Bold));
+    }
+    if (0x1D41A..=0x1D433).contains(&cp) {
+        let c = char::from_u32('a' as u32 + (cp - 0x1D41A))?;
+        return Some((c, TextStyle::Bold));
+    }
+    // Mathematical Italic Greek lowercase (U+1D6FC..U+1D71B) -> standard Greek lowercase
+    if (0x1D6FC..=0x1D714).contains(&cp) {
+        let c = char::from_u32(0x03B1 + (cp - 0x1D6FC))?;
+        return Some((c, TextStyle::Italic));
+    }
+    let greek_extra = match cp {
+        0x1D715 => Some('∂'),
+        0x1D716 => Some('ε'),
+        0x1D717 => Some('ϑ'),
+        0x1D718 => Some('ϰ'),
+        0x1D719 => Some('ϕ'),
+        0x1D71A => Some('ϱ'),
+        0x1D71B => Some('ϖ'),
+        // Mathematical Italic Greek uppercase (U+1D6E2..U+1D6FA)
+        0x1D6E2..=0x1D6FA => char::from_u32(0x0391 + (cp - 0x1D6E2)),
+        _ => None,
+    };
+    if let Some(c) = greek_extra {
+        return Some((c, TextStyle::Italic));
+    }
+    None
+}
+
 fn classify_font_style(ch: char, font_name: &str, pdf_italic: bool) -> (char, TextStyle) {
+    if let Some(mapped) = normalize_math_alphanum(ch) {
+        return mapped;
+    }
+
     let lower = font_name.to_ascii_lowercase();
 
-    // TeX AMS blackboard bold (`MSBM10`, `BBM*`) stores `\mathbb{R}` as ASCII `'R'`
-    if lower.contains("msbm") || lower.contains("bbm") {
+    // TeX AMS / newpxmath blackboard bold (`MSBM10`, `BBM*`, `txsym`, `txsyb`, `pxsyb`)
+    if lower.contains("msbm")
+        || lower.contains("bbm")
+        || lower.contains("txsym")
+        || lower.contains("txsyb")
+        || lower.contains("pxsyb")
+    {
         let bb = match ch {
             'R' => 'ℝ',
             'N' => 'ℕ',
@@ -254,10 +329,12 @@ fn classify_font_style(ch: char, font_name: &str, pdf_italic: bool) -> (char, Te
         return (ch, TextStyle::Bold);
     }
 
-    // Italic / slanted math variables (`CMMI`, `CMSSI`, `LMMI`, `SFSI`, `CMTI`, `*Italic*`, `*Oblique*`)
+    // Italic / slanted math variables (`CMMI`, `CMSSI`, `LMMI`, `SFSI`, `CMTI`, `newpxmi`, `*Italic*`)
     let is_italic = pdf_italic
         || lower.contains("cmmi")
         || lower.contains("lmmi")
+        || lower.contains("pxmi")
+        || lower.contains("txmi")
         || lower.contains("cmssi")
         || lower.contains("sfsi")
         || lower.contains("cmti")
