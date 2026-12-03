@@ -27,7 +27,10 @@
 ./scripts/fetch-pdfium.sh
 cargo build --release
 
-# Launch with auto-detected Beamer notes
+# Launch the bundled interactive demo (8 slides: math notes, live highlight/ink, MP4 & WebM multi-video)
+./target/release/bplay demo/slides.pdf
+
+# Launch your own Beamer slides with auto-detected notes
 ./target/release/bplay path/to/slides.pdf
 
 # Force notes layout or start on a specific slide

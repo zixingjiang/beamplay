@@ -1,0 +1,356 @@
+\documentclass[professionalfont, 9pt]{beamer}
+
+% ============================================================================
+%  BeamPlay Interactive Demo
+%  Compile: pdflatex slides.tex && pdflatex slides.tex
+%  Run:     bplay demo/slides.pdf
+% ============================================================================
+
+\usetheme{Goettingen}
+
+\setbeamertemplate{footline}[frame number]
+\beamertemplatenavigationsymbolsempty
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{multimedia}
+\usepackage{pgfpages}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta}
+
+% Dual-screen Beamer speaker notes (auto-detected by BeamPlay)
+\setbeameroption{show notes on second screen=right}
+
+\newcommand{\figcap}[1]{\par\vspace{3pt}{\centering\scriptsize\color{black!60}#1\par}}
+\newcommand{\key}[1]{%
+  \tikz[baseline=(k.base)]%
+    \node[draw=structure.fg!35, fill=white, rounded corners=1.6pt,
+          line width=0.45pt, inner xsep=3pt, inner ysep=1.3pt,
+          minimum width=12.5pt, text height=1.45ex, text depth=0.25ex,
+          align=center, font=\ttfamily\scriptsize, text=black!85] (k) {#1};%
+}
+
+\title[BeamPlay]{BeamPlay}
+\subtitle{A Presenter for LaTeX Beamer}
+\author[bplay]{Interactive Demo}
+\institute{}
+\date{}
+
+\begin{document}
+
+% ============================================================================
+%  SLIDE 1: TITLE SLIDE
+% ============================================================================
+\begin{frame}
+  \titlepage
+  \note{
+    \begin{itemize}
+      \item \textbf{Welcome to BeamPlay!} Speaker notes appear here while the audience sees only the slide.
+      \item Press \texttt{F} for fullscreen, \texttt{S} to swap screens, \texttt{T} to pause the timer, or \texttt{H} for shortcuts.
+    \end{itemize}
+  }
+\end{frame}
+
+% ============================================================================
+%  SLIDE 2: OVERVIEW
+% ============================================================================
+\section{Overview}
+\begin{frame}[label=toc]{Overview}{Click Any Item or Sidebar Section to Jump}
+  \begin{enumerate}\setlength{\itemsep}{6pt}
+    \item \hyperlink{notes_slide}{\textbf{Speaker Notes}} --- dual-screen math notes (\texttt{E}: Text\,|\,PDF).
+    \item \hyperlink{annotate_slide}{\textbf{Highlight \& Ink}} --- text highlight, laser (\texttt{L}), pen (\texttt{P}), marker (\texttt{A}).
+    \item \hyperlink{video_single}{\textbf{Embedded Video}} --- synced playback, speed \& audio (\texttt{V}).
+    \item \hyperlink{video_multi}{\textbf{Multi-Video}} --- concurrent \texttt{.webm} \& \texttt{.mp4} clips (\texttt{Shift+V}).
+    \item \hyperlink{console_slide}{\textbf{Console \& Shortcuts}} --- grid (\texttt{G}), blackout (\texttt{B}), shortcuts.
+    \item \hyperlink{appendix_proof}{\textbf{Appendix}} --- proof of the Banach Contraction Principle.
+  \end{enumerate}
+
+  \vspace{0.55cm}
+  \centering
+  \href{https://github.com/zixingjiang/beamplay}{\color{structure.fg}\underline{github.com/zixingjiang/beamplay}}
+
+  \note{
+    \begin{itemize}
+      \item Every item in this list and in the Goettingen sidebar is a clickable PDF hyperlink.
+      \item Click the GitHub link at the bottom to open an external URL in your browser.
+    \end{itemize}
+  }
+\end{frame}
+
+% ============================================================================
+%  SLIDE 3: DUAL-SCREEN MATH SPEAKER NOTES
+% ============================================================================
+\section{Math Notes}
+\begin{frame}[label=notes_slide]{Speaker Notes}{Dual-Screen Layout \& Math Extraction}
+  \begin{block}{Banach Fixed-Point Principle}
+    Let $(X, d)$ be a non-empty complete metric space and $T : X \to X$ be a contraction with constant $q \in [0, 1)$:
+    \[
+      d\bigl(T(x),\, T(y)\bigr) \le q\, d(x, y) \qquad \forall\, x, y \in X.
+    \]
+    Then $T$ has a unique fixed point $x^* \in X$, and $x_{k+1} = T(x_k)$ converges geometrically:
+    $d(x_k, x^*) \le \frac{q^k}{1 - q}\, d(x_1, x_0)$.
+  \end{block}
+
+  \vspace{0.10cm}
+  \begin{columns}[c,totalwidth=\textwidth]
+    \begin{column}{0.53\textwidth}
+      \begin{itemize}\setlength{\itemsep}{5pt}
+        \item \textbf{Math Extraction:} Preserves subscripts, superscripts, Greek symbols, and $\mathbb{R}^n$ in the notes pane.
+        \item \textbf{Text\,|\,PDF View:} Press \texttt{E} to switch between clean text and raw Beamer notes; resize text with \texttt{A-/A+}.
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.43\textwidth}
+      \centering
+      \begin{tikzpicture}[scale=0.72]
+        \fill[structure.fg!4] (0,0) circle (2.10cm);
+        \draw[black!45,thick] (0,0) circle (2.10cm);
+
+        \fill[structure.fg!9] (0.32,-0.12) circle (1.44cm);
+        \draw[structure.fg!60,thick] (0.32,-0.12) circle (1.44cm);
+
+        \fill[structure.fg!16] (0.58,-0.16) circle (0.72cm);
+        \draw[structure.fg,thick] (0.58,-0.16) circle (0.72cm);
+
+        \coordinate (x0) at (-1.38,0.72);
+        \coordinate (x1) at (-0.58,0.42);
+        \coordinate (x2) at (0.16,0.06);
+        \coordinate (xs) at (0.58,-0.22);
+
+        \draw[-{Stealth[length=3.5pt]},structure.fg,thick,shorten >=2.5pt,shorten <=2pt,bend left=14] (x0) to (x1);
+        \draw[-{Stealth[length=3.5pt]},structure.fg,thick,shorten >=2.5pt,shorten <=2pt,bend left=14] (x1) to (x2);
+        \draw[-{Stealth[length=3.5pt]},structure.fg,thick,shorten >=3pt,shorten <=2pt,bend left=14] (x2) to (xs);
+
+        \fill[black] (x0) circle (1.9pt);
+        \fill[black] (x1) circle (1.9pt);
+        \fill[black] (x2) circle (1.9pt);
+        \fill[structure.fg] (xs) circle (2.5pt);
+
+        \node[above=2pt,font=\scriptsize] at (x0) {$x_0$};
+        \node[below=2pt,font=\scriptsize] at (x1) {$x_1$};
+        \node[above right=1pt,font=\scriptsize] at (x2) {$x_2$};
+        \node[right=2pt,font=\scriptsize,structure.fg] at (xs) {$x^*$};
+
+        \node[font=\scriptsize,black!65] at (-1.28,-1.08) {$X$};
+        \node[font=\scriptsize,structure.fg!80] at (0.68,0.94) {$T(X)$};
+        \node[font=\scriptsize,structure.fg] at (0.58,-1.20) {$T^2(X)$};
+        \draw[structure.fg!65,thin] (0.58,-1.00) -- (0.58,-0.88);
+      \end{tikzpicture}
+    \end{column}
+  \end{columns}
+
+  \note{
+    \begin{itemize}
+      \item \textbf{Math Notes:} Subscripts, superscripts, Greek letters, and blackboard-bold are preserved cleanly.
+      \item Contrast the $L_1$-norm $\|x\|_1$ with Euclidean $\|x\|_2$ on complete spaces in $\mathbb{R}^n$: every Cauchy sequence $x_k \in X$ converges to $x^*$.
+      \item Stacked indices: $x_i^{(k)} \to x_i^{(k+1)}$ under $T_{\mathrm{cam}}^{\mathrm{base}}$ and $d_i^\top$, with $\kappa(A) = \lambda_{\max}/\lambda_{\min}$ and $e_k \le C q^k$ ($N_{\mathrm{iter}} \approx 20$ for $10^5$ points).
+      \item Press \texttt{E} to compare this extracted view against the raw Beamer PDF notes.
+    \end{itemize}
+  }
+\end{frame}
+
+% ============================================================================
+%  SLIDE 4: LIVE TEXT HIGHLIGHT & INK ANNOTATIONS
+% ============================================================================
+\section{Highlight \& Ink}
+\begin{frame}[label=annotate_slide]{Highlight \& Annotations}{Live Text Selection \& Drawing Tools}
+  \begin{columns}[c,totalwidth=\textwidth]
+    \begin{column}{0.48\textwidth}
+      \begin{block}{Text Highlight}
+        \begin{itemize}\setlength{\itemsep}{3pt}
+          \item Drag in \textbf{Cursor} mode to highlight text live on the audience screen.
+          \item Double-click a word, hold \texttt{Shift} for multi-select, or click blank space to clear.
+        \end{itemize}
+      \end{block}
+      \vspace{0.20cm}
+      \begin{block}{Drawing Tools}
+        \begin{itemize}\setlength{\itemsep}{3pt}
+          \item \textbf{Laser} (\texttt{L}): pointer on both screens.
+          \item \textbf{Pen} (\texttt{P}) \& \textbf{Marker} (\texttt{A}): 5 colors, 3 widths.
+          \item \textbf{Eraser} (\texttt{X}), \textbf{Undo} (\texttt{Z}), \textbf{Clear} (\texttt{C}).
+        \end{itemize}
+      \end{block}
+    \end{column}
+    \begin{column}{0.49\textwidth}
+      \centering
+      \begin{tikzpicture}
+        \fill[black!2,rounded corners=3pt] (0,0) rectangle (4.6,4.2);
+        \draw[black!18,rounded corners=3pt,line width=0.6pt] (0,0) rectangle (4.6,4.2);
+        \foreach \x in {0.65,1.3,1.95,2.6,3.25,3.9} {
+          \draw[black!7,very thin] (\x,0.12) -- (\x,4.08);
+        }
+        \foreach \y in {0.7,1.4,2.1,2.8,3.5} {
+          \draw[black!7,very thin] (0.12,\y) -- (4.48,\y);
+        }
+        \node[font=\scriptsize\bfseries,black!45] at (2.3,2.30) {Live Scratchpad};
+        \node[font=\tiny,black!40,align=center] at (2.3,1.82) {Try Laser (\texttt{L}), Pen (\texttt{P}),\\Highlighter (\texttt{A}), Eraser (\texttt{X})};
+      \end{tikzpicture}
+      \figcap{Annotations mirror live to the audience screen.}
+    \end{column}
+  \end{columns}
+
+  \note{
+    \begin{itemize}
+      \item Drag over any text on the left (hold \texttt{Shift} for multiple selections) to highlight it for the audience.
+      \item Press \texttt{L}, \texttt{P}, \texttt{A}, or \texttt{X} to draw in the scratchpad; press \texttt{Esc} to return to Cursor.
+    \end{itemize}
+  }
+\end{frame}
+
+% ============================================================================
+%  SLIDE 5: EMBEDDED VIDEO
+% ============================================================================
+\section{Video}
+\begin{frame}[label=video_single]{Embedded Video}{Lorenz Attractor}
+  \centering
+  \movie[showcontrols,loop]{\includegraphics[width=0.72\textwidth]{media/lorenz_poster.png}}{media/lorenz_attractor.mp4}
+  \figcap{Twin trajectories ($\|\delta x_0\| = 0.15$) diverging across the Lorenz attractor.}
+
+  \vspace{0.18cm}
+  \raggedright
+  \begin{columns}[T,totalwidth=\textwidth]
+    \begin{column}{0.44\textwidth}
+      {\footnotesize\textbf{Lorenz System (1963):}}\\[0.18em]
+      {\footnotesize
+      $\dot{x} = \sigma(y - x),\quad \dot{z} = xy - \beta z$\\[0.12em]
+      $\dot{y} = x(\rho - z) - y$}\\[0.20em]
+      {\scriptsize\color{black!65}with $\sigma = 10,\; \rho = 28,\; \beta = \tfrac{8}{3}$.}
+    \end{column}
+    \begin{column}{0.53\textwidth}
+      \begin{itemize}\footnotesize\setlength{\itemsep}{3pt}
+        \item Click (or press \texttt{V}) to play in sync on both screens.
+        \item Hover on Presenter for scrub, speed (\texttt{0.5x--3x}), loop (\texttt{O}), and audio (\texttt{M}).
+      \end{itemize}
+    \end{column}
+  \end{columns}
+
+  \note{
+    \begin{itemize}
+      \item Click the video (or press \texttt{V}) to play in sync on both screens.
+      \item Hover over the video for Presenter-only controls (scrub, speed menu, loop, and volume).
+      \item Videos start muted by default; press \texttt{M} or click the speaker icon to hear the audio track.
+    \end{itemize}
+  }
+\end{frame}
+
+% ============================================================================
+%  SLIDE 6: CONCURRENT MULTI-VIDEO PLAYBACK
+% ============================================================================
+\section{Multi-Video}
+\begin{frame}[label=video_multi]{Concurrent Multi-Video}{Mixed WebM \& MP4 Playback}
+  \begin{columns}[T,totalwidth=\textwidth]
+    \begin{column}{0.32\textwidth}
+      \centering
+      \movie[showcontrols,loop]{\includegraphics[width=0.96\linewidth]{media/wave_poster.png}}{media/wave_interference.webm}
+      \figcap{\textbf{(a) Double-Slit}\\{\tiny\texttt{.webm} $\cdot$ wave field}}
+    \end{column}
+    \begin{column}{0.32\textwidth}
+      \centering
+      \movie[showcontrols,loop]{\includegraphics[width=0.96\linewidth]{media/pendulum_poster.png}}{media/double_pendulum.mp4}
+      \figcap{\textbf{(b) Double Pendulum}\\{\tiny\texttt{.mp4} $\cdot$ RK4 chaos}}
+    \end{column}
+    \begin{column}{0.32\textwidth}
+      \centering
+      \movie[showcontrols,loop]{\includegraphics[width=0.96\linewidth]{media/diffusion_poster.png}}{media/heat_diffusion.mp4}
+      \figcap{\textbf{(c) Turing PDE}\\{\tiny\texttt{.mp4} $\cdot$ Gray--Scott}}
+    \end{column}
+  \end{columns}
+
+  \vspace{0.40cm}
+  \begin{itemize}\setlength{\itemsep}{4pt}
+    \item Press \texttt{Shift+V} (or click \textbf{$\blacktriangleright$ All}) to play all three simulations together.
+    \item Hover any video to scrub, pause, loop, or set its playback speed independently.
+  \end{itemize}
+
+  \note{
+    \begin{itemize}
+      \item Press \texttt{Shift+V} (or click \textbf{All}) to run all three clips simultaneously, mixing \texttt{.webm} and \texttt{.mp4}.
+      \item Each video has independent hover controls for scrubbing and playback speed.
+    \end{itemize}
+  }
+\end{frame}
+
+% ============================================================================
+%  SLIDE 7: PRESENTER CONSOLE & SHORTCUTS
+% ============================================================================
+\section{Console}
+\begin{frame}[label=console_slide]{Console \& Shortcuts}{Quick Reference}
+  \begin{columns}[T,totalwidth=\textwidth]
+    \begin{column}{0.485\textwidth}
+      \begin{tikzpicture}
+        \node[draw=structure.fg!22, fill=structure.fg!4, rounded corners=3.5pt,
+              line width=0.55pt, inner sep=7pt, text width=\dimexpr\linewidth-16pt\relax] {%
+          {\footnotesize\bfseries\color{structure.fg} Navigation \& Stage}\par
+          \vspace{3pt}{\color{structure.fg!22}\hrule height 0.5pt}\vspace{5pt}
+          \renewcommand{\arraystretch}{1.52}\footnotesize
+          \begin{tabular}{@{}l@{\hspace{0.55em}}l@{}}
+            \key{$\leftarrow$}\,\key{$\rightarrow$} & Prev / next slide \\
+            \key{G} & Overview grid \\
+            \key{N}\,\key{E} & Notes / Text\,|\,PDF \\
+            \key{F}\,\key{S} & Fullscreen / swap \\
+            \key{B}\,\key{W} & Blackout / whiteout \\
+            \key{T}\,\key{R} & Pause / reset timer \\
+          \end{tabular}
+        };
+      \end{tikzpicture}
+    \end{column}
+    \begin{column}{0.485\textwidth}
+      \begin{tikzpicture}
+        \node[draw=structure.fg!22, fill=structure.fg!4, rounded corners=3.5pt,
+              line width=0.55pt, inner sep=7pt, text width=\dimexpr\linewidth-16pt\relax] {%
+          {\footnotesize\bfseries\color{structure.fg} Media \& Annotations}\par
+          \vspace{3pt}{\color{structure.fg!22}\hrule height 0.5pt}\vspace{5pt}
+          \renewcommand{\arraystretch}{1.52}\footnotesize
+          \begin{tabular}{@{}l@{\hspace{0.55em}}l@{}}
+            \key{V}\,\key{Shift+V} & Focus / all videos \\
+            \key{[}\,\key{]} & Seek $\pm 5\mathrm{s}$ \\
+            \key{-}\,\key{=} & Playback speed \\
+            \key{M}\,\key{O} & Mute / loop \\
+            \key{L}\,\key{P}\,\key{A} & Laser / pen / marker \\
+            \key{X}\,\key{Z}\,\key{C} & Eraser / undo / clear \\
+          \end{tabular}
+        };
+      \end{tikzpicture}
+    \end{column}
+  \end{columns}
+
+  \vspace{0.35cm}
+  \centering
+  \key{Esc}\;{\footnotesize Cursor}\qquad
+  \key{H}\;{\footnotesize Shortcut overlay}\qquad
+  \key{Q}\;{\footnotesize Quit}
+
+  \note{
+    \begin{itemize}
+      \item Try pressing \texttt{G} for the overview grid, or \texttt{B} / \texttt{W} for Blackout and Whiteout.
+      \item Drag the filmstrip divider to resize thumbnails, or click \textbf{Appendix} in the sidebar for the proof.
+    \end{itemize}
+  }
+\end{frame}
+
+% ============================================================================
+%  SLIDE 8: APPENDIX
+% ============================================================================
+\section{Appendix}
+\begin{frame}[label=appendix_proof]{Appendix}{Proof of the Banach Contraction Principle}
+  \textbf{Proof.} Fix any $x_0 \in X$ and define $x_{k+1} = T(x_k)$ for $k \ge 0$. By induction,
+  \[
+    d(x_{k+1}, x_k) = d\bigl(T(x_k), T(x_{k-1})\bigr) \le q\, d(x_k, x_{k-1}) \le \dots \le q^k d(x_1, x_0).
+  \]
+  For integers $m > n \ge 0$, the triangle inequality yields
+  {\footnotesize
+  \[
+    d(x_m, x_n) \le \sum_{j=n}^{m-1} d(x_{j+1}, x_j) \le \sum_{j=n}^{m-1} q^j\, d(x_1, x_0) \le \frac{q^n}{1 - q}\, d(x_1, x_0) \xrightarrow[n\to\infty]{} 0.
+  \]}
+  Hence $(x_k)$ is Cauchy. Since $(X, d)$ is complete, $x_k \to x^*$ for some $x^* \in X$. Continuity of $T$ gives $T(x^*) = \lim_{k\to\infty} T(x_k) = \lim_{k\to\infty} x_{k+1} = x^*$. If $y^* = T(y^*)$, then $d(x^*, y^*) \le q\, d(x^*, y^*)$ with $q < 1$, forcing $x^* = y^*$.\quad$\square$
+
+  \note{
+    \begin{itemize}
+      \item Use the Goettingen sidebar to jump back to any slide in the main talk.
+    \end{itemize}
+  }
+\end{frame}
+
+\end{document}
