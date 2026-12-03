@@ -1,0 +1,35 @@
+[package]
+name = "beamplay"
+version = "0.1.0"
+edition = "2021"
+description = "A fast, minimalist LaTeX Beamer presenter with dual-screen notes and native embedded video playback."
+license = "MIT"
+
+[[bin]]
+name = "bplay"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+chrono = "0.4"
+clap = { version = "4", features = ["derive"] }
+crossbeam-channel = "0.5"
+egui = "0.31"
+egui-wgpu = "0.31"
+egui-winit = "0.31"
+env_logger = "0.11"
+libc = "0.2"
+libloading = "0.8"
+log = "0.4"
+lopdf = "0.35"
+lru = "0.12"
+pdfium-render = "0.8"
+pollster = "0.4"
+wgpu = "24"
+winit = "0.30"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true

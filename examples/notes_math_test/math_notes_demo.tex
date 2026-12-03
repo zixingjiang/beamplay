@@ -1,0 +1,82 @@
+\documentclass[aspectratio=1610,10pt]{beamer}
+\usetheme[right,width=2.1cm]{Goettingen}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{amsmath,amssymb}
+\usepackage{pgfpages}
+\setbeameroption{show notes on second screen=right}
+\beamertemplatenavigationsymbolsempty
+
+\title{BeamPlay Notes Math Test}
+\subtitle{Subscripts, Superscripts, and Inline Variables in \texttt{\textbackslash note\{\}}}
+\author{BeamPlay Test Suite}
+\date{\today}
+
+\begin{document}
+
+\begin{frame}
+  \titlepage
+  \note{
+    \begin{itemize}
+      \item Welcome everyone! This deck tests inline math variables inside Beamer speaker notes.
+      \item Compare $L_1$-median against $L_2$-mean on raw 3D point clouds in $\mathbb{R}^3$.
+      \item Initial scale starts at $h_0$ and grows smoothly; we test up to $10^5$ points with $x^2 + y^2 + z^2$.
+    \end{itemize}
+  }
+\end{frame}
+
+\section{Greek \& Indices}
+\begin{frame}{Greek Variables \& Subscripts}
+  \begin{itemize}
+    \item Local PCA line score: $\sigma_i \in [\tfrac{1}{3}, 1]$
+    \item Density weight: $w_j = 1 / d_j$ inside radius $h_d$
+    \item Step size $\Delta h$ and convergence threshold $\epsilon_0$
+  \end{itemize}
+  \note{
+    \begin{itemize}
+      \item Explain the PCA line score $\sigma_i$: when points form a 3D blob, $\sigma_i \approx 1/3$; once aligned, $\sigma_i \to 1$.
+      \item Mention density weighting: estimate local density $d_j$ within radius $h_d$ and weight by $1/d_j$.
+      \begin{itemize}
+        \item Growing radius increases by $\Delta h$ each outer iteration.
+        \item Highlight extreme eigenvalues $\lambda_{\max}$ and $\lambda_{\min}$, plus cross-section plane $P_x$ and center $c_x$.
+      \end{itemize}
+    \end{itemize}
+  }
+\end{frame}
+
+\section{Vectors \& Transforms}
+\begin{frame}{Vectors, Transposes \& Frame Transforms}
+  \begin{equation}
+    \mathbf{p}_{\text{base}} = T_{\text{cam}}^{\text{base}} \, \mathbf{p}_{\text{cam}}, \qquad
+    \min_{\mathbf{d}_i} \sum_{i=1}^{n} \|\mathbf{d}_i \times (\mathbf{x}_i - \mathbf{y})\|_2
+  \end{equation}
+  \note{
+    \begin{itemize}
+      \item Transform each target $\mathbf{x}_i$ using the calibrated rigid transform $T_{\text{cam}}^{\text{base}}$ and transpose $\mathbf{d}_i^{\top}$.
+      \item Iterative update at step $k$: move $\mathbf{x}_i^{(k)}$ to $\mathbf{x}_i^{(k+1)}$ while keeping $\|\mathbf{d}_i\|_2 = 1$.
+      \begin{itemize}
+        \item Note the double subscript $a_{ij}$ and upper index $u^{k-1}$.
+        \item Point out the constraint $t_1 \le t_2 < t_n$ along the needle trajectory.
+      \end{itemize}
+    \end{itemize}
+  }
+\end{frame}
+
+\section{Inline Formulas}
+\begin{frame}{Inline Relations \& Mixed Text}
+  \begin{itemize}
+    \item Projection map $f: \mathbb{R}^3 \to \mathbb{R}^2$
+    \item Weighted average $\bar{x} = \sum_{i=1}^{n} w_i x_i$
+    \item Error bound $e_k \le C \cdot \rho^k$
+  \end{itemize}
+  \note{
+    \begin{itemize}
+      \item Walk through the projection map $f: \mathbb{R}^3 \to \mathbb{R}^2$ and explain why $e_k \le C \rho^k$ converges linearly.
+      \item Remind the audience that $\mathbf{v}(t) = \mathbf{x}_0 + t\mathbf{d}$ defines the 3D line with unit direction $\hat{\mathbf{d}}$.
+      \item Final takeaway: $\sigma_i > 0.9$ locks the branch, and $N_{\text{iter}} \approx 20$ is enough in practice.
+    \end{itemize}
+  }
+\end{frame}
+
+\end{document}

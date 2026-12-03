@@ -1,0 +1,14 @@
+Bundled Open-Source Fonts for BeamPlay Speaker Notes
+====================================================
+
+1. Computer Modern Unicode (CMU Sans Serif):
+   - cmunss.otf (Regular)
+   - cmunsi.otf (Oblique)
+   - cmunsx.otf (Bold)
+   License: SIL Open Font License (OFL) 1.1
+   Source: https://ctan.org/pkg/cm-unicode
+
+2. NewComputerModern Sans Math:
+   - NewCMSansMath-Regular.otf
+   License: GUST Font License (GFL) 1.0
+   Source: https://ctan.org/pkg/newcomputermodern

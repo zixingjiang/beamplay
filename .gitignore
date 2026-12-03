@@ -1,0 +1,15 @@
+/target
+/libs
+.DS_Store
+*.swp
+
+# LaTeX intermediate build files
+*.aux
+*.log
+*.nav
+*.out
+*.snm
+*.toc
+*.fls
+*.fdb_latexmk
+*.synctex.gz
