@@ -232,7 +232,7 @@ fn record_desired_thumb_phys_width(ctx: &egui::Context, logical_thumb_w: f32, la
         _ => 1.0,
     };
     let raw = (logical_thumb_w * ctx.pixels_per_point() * layout_x_mult).ceil() as u32;
-    let quantized = (raw.div_ceil(64) * 64).clamp(320, 2560);
+    let quantized = (raw.div_ceil(64) * 64).clamp(320, 1920);
     ui_temp_set(ctx, Id::new("beamplay_desired_thumb_phys_w"), quantized);
 }
 

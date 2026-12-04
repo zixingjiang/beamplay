@@ -3,6 +3,7 @@ pub mod highlight;
 pub mod presenter;
 
 use std::collections::HashMap;
+use std::sync::{Arc, OnceLock};
 
 use egui::{Color32, CornerRadius, Pos2, Rect, RichText, Sense, Stroke, TextureId, Ui, Vec2};
 
@@ -68,7 +69,7 @@ pub const FONT_NOTES_REGULAR: &str = "beamplay_notes_regular";
 pub const FONT_NOTES_ITALIC: &str = "beamplay_notes_italic";
 pub const FONT_NOTES_BOLD: &str = "beamplay_notes_bold";
 
-pub fn apply_theme(ctx: &egui::Context) {
+pub fn apply_theme(ctx: &egui::Context, load_presenter_fonts: bool, include_cjk: bool) {
     let mut visuals = egui::Visuals::dark();
     visuals.window_fill = BG_PANEL;
     visuals.panel_fill = BG_CANVAS;
@@ -89,91 +90,126 @@ pub fn apply_theme(ctx: &egui::Context) {
     visuals.selection.bg_fill = ACCENT_CORAL;
     visuals.window_corner_radius = CornerRadius::same(10);
     ctx.set_visuals(visuals);
-    configure_system_fonts(ctx);
+    if load_presenter_fonts {
+        configure_presenter_fonts(ctx, include_cjk);
+    }
 }
 
-fn configure_system_fonts(ctx: &egui::Context) {
+pub fn enable_cjk_fonts(ctx: &egui::Context) {
+    configure_presenter_fonts(ctx, true);
+}
+
+pub fn text_needs_cjk_font(s: &str) -> bool {
+    s.chars().any(|c| {
+        matches!(
+            c as u32,
+            0x2E80..=0x9FFF
+                | 0xAC00..=0xD7AF
+                | 0xF900..=0xFAFF
+                | 0xFE30..=0xFE4F
+                | 0xFF00..=0xFFEF
+                | 0x20000..=0x2FA1F
+        )
+    })
+}
+
+fn load_first_font(candidates: &[&str]) -> Option<Arc<egui::FontData>> {
+    for path in candidates {
+        if let Ok(bytes) = std::fs::read(path) {
+            return Some(Arc::new(egui::FontData::from_owned(bytes)));
+        }
+    }
+    None
+}
+
+fn cached_latin_font() -> Option<Arc<egui::FontData>> {
+    static FONT: OnceLock<Option<Arc<egui::FontData>>> = OnceLock::new();
+    FONT.get_or_init(|| {
+        let candidates: &[&str] = &[
+            #[cfg(target_os = "macos")]
+            "/System/Library/Fonts/SFNS.ttf",
+            #[cfg(target_os = "linux")]
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            #[cfg(target_os = "windows")]
+            "C:\\Windows\\Fonts\\segoeui.ttf",
+        ];
+        load_first_font(candidates)
+    })
+    .clone()
+}
+
+fn cached_math_font() -> Option<Arc<egui::FontData>> {
+    static FONT: OnceLock<Option<Arc<egui::FontData>>> = OnceLock::new();
+    FONT.get_or_init(|| {
+        let candidates: &[&str] = &[
+            #[cfg(target_os = "macos")]
+            "/System/Library/Fonts/Supplemental/STIXTwoMath.otf",
+            #[cfg(target_os = "macos")]
+            "/System/Library/Fonts/Supplemental/STIXGeneral.otf",
+            #[cfg(target_os = "macos")]
+            "/System/Library/Fonts/Apple Symbols.ttf",
+            #[cfg(target_os = "linux")]
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            #[cfg(target_os = "windows")]
+            "C:\\Windows\\Fonts\\cambria.ttc",
+        ];
+        load_first_font(candidates)
+    })
+    .clone()
+}
+
+fn cached_cjk_font() -> Option<Arc<egui::FontData>> {
+    static FONT: OnceLock<Option<Arc<egui::FontData>>> = OnceLock::new();
+    FONT.get_or_init(|| {
+        let candidates: &[&str] = &[
+            #[cfg(target_os = "macos")]
+            "/System/Library/Fonts/Hiragino Sans GB.ttc",
+            #[cfg(target_os = "macos")]
+            "/System/Library/Fonts/STHeiti Medium.ttc",
+            #[cfg(target_os = "linux")]
+            "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+            #[cfg(target_os = "linux")]
+            "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
+            #[cfg(target_os = "windows")]
+            "C:\\Windows\\Fonts\\msyh.ttc",
+        ];
+        load_first_font(candidates)
+    })
+    .clone()
+}
+
+fn configure_presenter_fonts(ctx: &egui::Context, include_cjk: bool) {
     let mut fonts = egui::FontDefinitions::default();
 
     // Crisp native sans-serif (macOS SF Pro / Linux / Windows)
-    let latin_candidates: &[&str] = &[
-        #[cfg(target_os = "macos")]
-        "/System/Library/Fonts/SFNS.ttf",
-        #[cfg(target_os = "linux")]
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-        #[cfg(target_os = "windows")]
-        "C:\\Windows\\Fonts\\segoeui.ttf",
-    ];
-
-    for path in latin_candidates {
-        if let Ok(bytes) = std::fs::read(path) {
-            fonts.font_data.insert(
-                "sys_latin".to_owned(),
-                std::sync::Arc::new(egui::FontData::from_owned(bytes)),
-            );
-            fonts
-                .families
-                .entry(egui::FontFamily::Proportional)
-                .or_default()
-                .insert(0, "sys_latin".to_owned());
-            break;
-        }
+    if let Some(data) = cached_latin_font() {
+        fonts.font_data.insert("sys_latin".to_owned(), data);
+        fonts
+            .families
+            .entry(egui::FontFamily::Proportional)
+            .or_default()
+            .insert(0, "sys_latin".to_owned());
     }
 
     // Publication-grade math symbols (⊤, ‖, ℝ, σ, λ, Δ, ≤, →, ≈) before CJK fallback
-    let math_candidates: &[&str] = &[
-        #[cfg(target_os = "macos")]
-        "/System/Library/Fonts/Supplemental/STIXTwoMath.otf",
-        #[cfg(target_os = "macos")]
-        "/System/Library/Fonts/Supplemental/STIXGeneral.otf",
-        #[cfg(target_os = "macos")]
-        "/System/Library/Fonts/Apple Symbols.ttf",
-        #[cfg(target_os = "linux")]
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-        #[cfg(target_os = "windows")]
-        "C:\\Windows\\Fonts\\cambria.ttc",
-    ];
-
-    for path in math_candidates {
-        if let Ok(bytes) = std::fs::read(path) {
-            fonts.font_data.insert(
-                "sys_math".to_owned(),
-                std::sync::Arc::new(egui::FontData::from_owned(bytes)),
-            );
-            let prop = fonts
-                .families
-                .entry(egui::FontFamily::Proportional)
-                .or_default();
-            let insert_idx = if prop.first().map(|s| s == "sys_latin").unwrap_or(false) {
-                1
-            } else {
-                0
-            };
-            prop.insert(insert_idx, "sys_math".to_owned());
-            break;
-        }
+    if let Some(data) = cached_math_font() {
+        fonts.font_data.insert("sys_math".to_owned(), data);
+        let prop = fonts
+            .families
+            .entry(egui::FontFamily::Proportional)
+            .or_default();
+        let insert_idx = if prop.first().map(|s| s == "sys_latin").unwrap_or(false) {
+            1
+        } else {
+            0
+        };
+        prop.insert(insert_idx, "sys_math".to_owned());
     }
 
-    // CJK fallback so Chinese/Japanese speaker notes render sharply
-    let cjk_candidates: &[&str] = &[
-        #[cfg(target_os = "macos")]
-        "/System/Library/Fonts/Hiragino Sans GB.ttc",
-        #[cfg(target_os = "macos")]
-        "/System/Library/Fonts/STHeiti Medium.ttc",
-        #[cfg(target_os = "linux")]
-        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
-        #[cfg(target_os = "linux")]
-        "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
-        #[cfg(target_os = "windows")]
-        "C:\\Windows\\Fonts\\msyh.ttc",
-    ];
-
-    for path in cjk_candidates {
-        if let Ok(bytes) = std::fs::read(path) {
-            fonts.font_data.insert(
-                "sys_cjk".to_owned(),
-                std::sync::Arc::new(egui::FontData::from_owned(bytes)),
-            );
+    // Lazy-load large CJK fallback (~22 MB on macOS) only when CJK characters are present
+    if include_cjk {
+        if let Some(data) = cached_cjk_font() {
+            fonts.font_data.insert("sys_cjk".to_owned(), data);
             fonts
                 .families
                 .entry(egui::FontFamily::Proportional)
@@ -184,7 +220,6 @@ fn configure_system_fonts(ctx: &egui::Context) {
                 .entry(egui::FontFamily::Monospace)
                 .or_default()
                 .push("sys_cjk".to_owned());
-            break;
         }
     }
 
@@ -1347,5 +1382,19 @@ fn draw_strokes(painter: &egui::Painter, slide_rect: Rect, strokes: &[PenStroke]
             })
             .collect();
         painter.add(egui::Shape::line(pts, Stroke::new(width, color)));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::text_needs_cjk_font;
+
+    #[test]
+    fn cjk_detection_ignores_math_and_matches_cjk() {
+        assert!(!text_needs_cjk_font("Banach Fixed-Point Principle"));
+        assert!(!text_needs_cjk_font("∀ x ∈ ℝⁿ, ‖T(x)‖ ≤ q·‖x‖, 𝐱 ∈ 𝕏"));
+        assert!(text_needs_cjk_font("演讲者备注：第一页"));
+        assert!(text_needs_cjk_font("こんにちは"));
+        assert!(text_needs_cjk_font("안녕하세요"));
     }
 }

@@ -23,7 +23,7 @@ use crate::state::{
 use crate::ui::audience::draw_audience_ui;
 use crate::ui::highlight::TextHighlightResources;
 use crate::ui::presenter::draw_presenter_ui;
-use crate::ui::{apply_theme, UiAction};
+use crate::ui::{apply_theme, enable_cjk_fonts, text_needs_cjk_font, UiAction};
 use crate::video::MpvPlayer;
 
 #[derive(Debug)]
@@ -65,6 +65,8 @@ struct WindowHost {
     full_tex_ids: HashMap<usize, egui::TextureId>,
     thumb_tex_ids: HashMap<usize, egui::TextureId>,
     video_tex_ids: HashMap<usize, egui::TextureId>,
+    next_repaint: Option<Instant>,
+    cjk_font_loaded: bool,
 }
 
 impl WindowHost {
@@ -75,6 +77,7 @@ impl WindowHost {
         adapter: &wgpu::Adapter,
         device: &wgpu::Device,
         surface_format: wgpu::TextureFormat,
+        include_cjk: bool,
     ) -> Result<Self> {
         let surface = instance
             .create_surface(Arc::clone(&window))
@@ -95,12 +98,13 @@ impl WindowHost {
             present_mode: wgpu::PresentMode::AutoVsync,
             alpha_mode: caps.alpha_modes[0],
             view_formats: vec![],
-            desired_maximum_frame_latency: 2,
+            desired_maximum_frame_latency: 1,
         };
         surface.configure(device, &surface_config);
 
         let egui_ctx = egui::Context::default();
-        apply_theme(&egui_ctx);
+        let is_presenter = role == WindowRole::Presenter;
+        apply_theme(&egui_ctx, is_presenter, is_presenter && include_cjk);
 
         let egui_state = egui_winit::State::new(
             egui_ctx.clone(),
@@ -126,7 +130,16 @@ impl WindowHost {
             full_tex_ids: HashMap::new(),
             thumb_tex_ids: HashMap::new(),
             video_tex_ids: HashMap::new(),
+            next_repaint: None,
+            cjk_font_loaded: is_presenter && include_cjk,
         })
+    }
+
+    fn ensure_cjk_fonts(&mut self) {
+        if self.role == WindowRole::Presenter && !self.cjk_font_loaded {
+            enable_cjk_fonts(&self.egui_ctx);
+            self.cjk_font_loaded = true;
+        }
     }
 
     fn resize(&mut self, device: &wgpu::Device, width: u32, height: u32) {
@@ -181,21 +194,18 @@ impl WindowHost {
 
     fn register_thumbnail(&mut self, device: &wgpu::Device, page: usize, img: &GpuImage) {
         if let Some(old_id) = self.thumb_tex_ids.get(&page).copied() {
-            self.egui_renderer
-                .update_egui_texture_from_wgpu_texture_with_sampler_options(
-                    device,
-                    &img.view,
-                    PDF_SAMPLER_DESC,
-                    old_id,
-                );
+            self.egui_renderer.update_egui_texture_from_wgpu_texture(
+                device,
+                &img.view,
+                wgpu::FilterMode::Linear,
+                old_id,
+            );
         } else {
-            let id = self
-                .egui_renderer
-                .register_native_texture_with_sampler_options(
-                    device,
-                    &img.view,
-                    PDF_SAMPLER_DESC,
-                );
+            let id = self.egui_renderer.register_native_texture(
+                device,
+                &img.view,
+                wgpu::FilterMode::Linear,
+            );
             self.thumb_tex_ids.insert(page, id);
         }
     }
@@ -312,13 +322,13 @@ pub fn run(config: LaunchConfig) -> Result<()> {
         windows: HashMap::new(),
         presenter_id: None,
         audience_id: None,
-        full_cache: LruCache::new(NonZeroUsize::new(18).unwrap()),
+        full_cache: LruCache::new(NonZeroUsize::new(6).unwrap()),
         thumb_cache: HashMap::new(),
-        last_render_width: 2400,
+        last_render_width: 0,
         full_generation: 1,
         thumb_render_width: 0,
         thumb_generation: 1,
-        next_timer_tick: Instant::now() + Duration::from_millis(250),
+        next_timer_tick: Instant::now() + Duration::from_secs(1),
         modifiers: ModifiersState::empty(),
     };
 
@@ -364,7 +374,7 @@ impl BeamPlayApp {
             .create_surface(Arc::clone(&audience_win))
             .context("Failed to create initial wgpu surface")?;
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::HighPerformance,
+            power_preference: wgpu::PowerPreference::LowPower,
             compatible_surface: Some(&probe_surface),
             force_fallback_adapter: false,
         }))
@@ -383,7 +393,7 @@ impl BeamPlayApp {
                 label: Some("beamplay-device"),
                 required_features: wgpu::Features::empty(),
                 required_limits: wgpu::Limits::default(),
-                memory_hints: wgpu::MemoryHints::Performance,
+                memory_hints: wgpu::MemoryHints::MemoryUsage,
             },
             None,
         ))
@@ -391,6 +401,8 @@ impl BeamPlayApp {
 
         let device = Arc::new(device);
         let queue = Arc::new(queue);
+
+        let title_has_cjk = text_needs_cjk_font(&self.state.title);
 
         let audience_id = audience_win.id();
         let audience_host = WindowHost::new(
@@ -400,6 +412,7 @@ impl BeamPlayApp {
             &adapter,
             &device,
             surface_format,
+            false,
         )?;
         self.windows.insert(audience_id, audience_host);
         self.audience_id = Some(audience_id);
@@ -421,6 +434,7 @@ impl BeamPlayApp {
                 &adapter,
                 &device,
                 surface_format,
+                title_has_cjk,
             )?;
             self.windows.insert(presenter_id, presenter_host);
             self.presenter_id = Some(presenter_id);
@@ -456,21 +470,33 @@ impl BeamPlayApp {
     }
 
     fn desired_full_render_width(&self) -> u32 {
-        let mut max_w = 1920u32;
+        let mut max_content_w = 1280u32;
         for host in self.windows.values() {
-            max_w = max_w.max(host.surface_config.width);
+            let content_w = match host.role {
+                WindowRole::Audience => host.surface_config.width,
+                WindowRole::Presenter => {
+                    if self.state.notes_layout.has_notes() {
+                        (host.surface_config.width * 55) / 100
+                    } else {
+                        host.surface_config.width
+                    }
+                }
+            };
+            max_content_w = max_content_w.max(content_w);
         }
-        // Double-width Beamer notes pages contain 2 slides side-by-side; scale up so each half is Retina sharp.
+        // Double-width Beamer notes pages contain 2 slides side-by-side; scale up so each half stays Retina sharp.
         let mult = match self.state.notes_layout {
             crate::state::NotesLayout::Right | crate::state::NotesLayout::Left => 2,
             _ => 1,
         };
-        (max_w * mult).clamp(1600, 4800)
+        (max_content_w * mult).clamp(1280, 3840)
     }
 
     fn schedule_prerender(&mut self) {
         let target_w = self.desired_full_render_width();
-        if target_w.abs_diff(self.last_render_width) > 400 {
+        if self.last_render_width == 0 {
+            self.last_render_width = target_w;
+        } else if target_w.abs_diff(self.last_render_width) > 400 {
             self.last_render_width = target_w;
             self.full_generation = self.full_generation.wrapping_add(1);
             self.full_cache.clear();
@@ -486,8 +512,8 @@ impl BeamPlayApp {
         let cur = self.state.current_page;
         let total = self.state.total_pages;
 
-        // Priority order: current, +1, -1, +2, +3, -2
-        let offsets: [isize; 6] = [0, 1, -1, 2, 3, -2];
+        // Priority order: current, +1, -1, +2 (keeps flip latency instant without bloating VRAM)
+        let offsets: [isize; 4] = [0, 1, -1, 2];
         for (idx, off) in offsets.iter().enumerate() {
             let p = cur as isize + off;
             if p >= 0 && (p as usize) < total {
@@ -550,23 +576,44 @@ impl BeamPlayApp {
         }
     }
 
-    fn ingest_rendered_pages(&mut self) {
+    /// Returns `(audience_needs_redraw, presenter_needs_redraw)`.
+    fn ingest_rendered_pages(&mut self) -> (bool, bool) {
         let completed = self.pdf_worker.poll_completed();
         if completed.is_empty() {
-            return;
+            return (false, false);
         }
         let Some(gpu) = self.gpu.as_ref() else {
-            return;
+            return (false, false);
         };
+
+        let mut audience_dirty = false;
+        let mut presenter_dirty = false;
 
         for output in completed {
             match output {
                 WorkerOutput::Notes(notes) => {
                     log::info!("Extracted speaker notes text for {} slide(s)", notes.len());
+                    let has_cjk = notes.values().any(|blocks| {
+                        blocks.iter().any(|b| {
+                            b.spans().iter().any(|s| text_needs_cjk_font(&s.text))
+                        })
+                    });
+                    if has_cjk {
+                        if let Some(pres_id) = self.presenter_id {
+                            if let Some(host) = self.windows.get_mut(&pres_id) {
+                                host.ensure_cjk_fonts();
+                            }
+                        }
+                    }
                     self.state.notes_text = notes;
+                    presenter_dirty = true;
                 }
                 WorkerOutput::TextLayout { page, layout } => {
                     self.state.page_text_layouts.insert(page, layout);
+                    if page == self.state.current_page {
+                        audience_dirty = true;
+                        presenter_dirty = true;
+                    }
                 }
                 WorkerOutput::Page(item) => {
                     // Drop stale results from superseded render generations
@@ -577,9 +624,9 @@ impl BeamPlayApp {
                     if stale {
                         continue;
                     }
-                    let img = create_gpu_image(&gpu.device, &gpu.queue, &item);
                     match item.kind {
                         RenderKind::Full => {
+                            let img = create_gpu_image(&gpu.device, &gpu.queue, &item);
                             if self.full_cache.len() == self.full_cache.cap().get() {
                                 if let Some((evicted_page, _)) = self.full_cache.pop_lru() {
                                     for host in self.windows.values_mut() {
@@ -591,32 +638,51 @@ impl BeamPlayApp {
                                 host.register_full_page(&gpu.device, item.page, &img);
                             }
                             self.full_cache.put(item.page, img);
+                            if item.page == self.state.current_page {
+                                audience_dirty = true;
+                                presenter_dirty = true;
+                            }
                         }
                         RenderKind::Thumbnail => {
+                            // Thumbnails are already rendered at 1:1 native display PPI; skip mipmaps.
+                            let img = create_rgba_texture(
+                                &gpu.device,
+                                &gpu.queue,
+                                &format!("pdf-thumb-{}", item.page),
+                                item.width,
+                                item.height,
+                                &item.rgba,
+                            );
                             for host in self.windows.values_mut() {
                                 host.register_thumbnail(&gpu.device, item.page, &img);
                             }
                             self.thumb_cache.insert(item.page, img);
+                            presenter_dirty = true;
                         }
                     }
                 }
             }
         }
+        (audience_dirty, presenter_dirty)
     }
 
-    fn update_video_frames(&mut self) {
+    fn update_video_frames(&mut self, sync_telemetry: bool) -> bool {
         if self.video_slots.is_empty() {
-            return;
+            return false;
         }
         let Some(gpu) = self.gpu.as_ref() else {
-            return;
+            return false;
         };
 
         let multi = self.video_slots.len() > 1;
         let (max_w, max_h) = if multi { (1280, 720) } else { (1920, 1080) };
+        let mut any_frame_updated = false;
 
         for (&idx, slot) in self.video_slots.iter_mut() {
+            let mut frame_updated = false;
             if let Some((w, h, rgba)) = slot.player.render_if_updated(max_w, max_h) {
+                frame_updated = true;
+                any_frame_updated = true;
                 let needs_recreate = match &slot.image {
                     Some(img) => img.width != w || img.height != h,
                     None => true,
@@ -658,16 +724,18 @@ impl BeamPlayApp {
                 }
             }
 
-            // Sync telemetry for this video slot
-            let entry = self.state.video_slots.entry(idx).or_default();
-            entry.loaded = true;
-            entry.paused = slot.player.is_paused();
-            entry.position = slot.player.position();
-            entry.duration = slot.player.duration();
-            entry.muted = slot.player.is_muted();
-            entry.volume = slot.player.volume();
-            entry.speed = slot.player.speed();
+            if frame_updated || sync_telemetry {
+                let entry = self.state.video_slots.entry(idx).or_default();
+                entry.loaded = true;
+                entry.paused = slot.player.is_paused();
+                entry.position = slot.player.position();
+                entry.duration = slot.player.duration();
+                entry.muted = slot.player.is_muted();
+                entry.volume = slot.player.volume();
+                entry.speed = slot.player.speed();
+            }
         }
+        any_frame_updated
     }
 
     fn stop_all_videos(&mut self) {
@@ -1271,9 +1339,30 @@ impl BeamPlayApp {
         }
     }
 
+    fn request_redraw_presenter(&self) {
+        if let Some(pres_id) = self.presenter_id {
+            if let Some(host) = self.windows.get(&pres_id) {
+                host.window.request_redraw();
+            }
+        }
+    }
+
+    fn request_redraw_audience(&self) {
+        if let Some(aud_id) = self.audience_id {
+            if let Some(host) = self.windows.get(&aud_id) {
+                host.window.request_redraw();
+            }
+        }
+    }
+
     fn render_window(&mut self, event_loop: &ActiveEventLoop, window_id: WindowId) {
-        self.ingest_rendered_pages();
-        self.update_video_frames();
+        let (aud_dirty, pres_dirty) = self.ingest_rendered_pages();
+        if aud_dirty && Some(window_id) != self.audience_id {
+            self.request_redraw_audience();
+        }
+        if pres_dirty && Some(window_id) != self.presenter_id {
+            self.request_redraw_presenter();
+        }
 
         let Some(gpu) = self.gpu.as_ref() else {
             return;
@@ -1316,6 +1405,22 @@ impl BeamPlayApp {
                 );
             }
         });
+
+        // Respect egui's requested repaint delay (animations, scroll inertia, hover tooltips)
+        // without spinning when the UI is idle.
+        let repaint_delay = full_output
+            .viewport_output
+            .get(&egui::ViewportId::ROOT)
+            .map(|v| v.repaint_delay)
+            .unwrap_or(Duration::MAX);
+        if repaint_delay.is_zero() {
+            host.next_repaint = None;
+            host.window.request_redraw();
+        } else if repaint_delay < Duration::from_secs(3600) {
+            host.next_repaint = Some(Instant::now() + repaint_delay);
+        } else {
+            host.next_repaint = None;
+        }
 
         host.egui_state
             .handle_platform_output(&host.window, full_output.platform_output);
@@ -1417,12 +1522,18 @@ impl ApplicationHandler<AppEvent> for BeamPlayApp {
     fn user_event(&mut self, _event_loop: &ActiveEventLoop, event: AppEvent) {
         match event {
             AppEvent::PdfRendered => {
-                self.ingest_rendered_pages();
-                self.request_redraw_all();
+                let (aud_dirty, pres_dirty) = self.ingest_rendered_pages();
+                if aud_dirty {
+                    self.request_redraw_audience();
+                }
+                if pres_dirty {
+                    self.request_redraw_presenter();
+                }
             }
             AppEvent::VideoFrameReady => {
-                self.update_video_frames();
-                self.request_redraw_all();
+                if self.update_video_frames(false) {
+                    self.request_redraw_all();
+                }
             }
             AppEvent::AnnotationsLoaded(annots) => {
                 self.state.videos_by_page = annots.videos;
@@ -1441,6 +1552,13 @@ impl ApplicationHandler<AppEvent> for BeamPlayApp {
         window_id: WindowId,
         event: WindowEvent,
     ) {
+        // Handle RedrawRequested directly — passing it to egui_state.on_window_event would return
+        // `repaint: true` and re-queue request_redraw() forever at full VSync refresh rate!
+        if matches!(event, WindowEvent::RedrawRequested) {
+            self.render_window(event_loop, window_id);
+            return;
+        }
+
         if let Some(host) = self.windows.get_mut(&window_id) {
             let resp = host.egui_state.on_window_event(&host.window, &event);
             if resp.repaint {
@@ -1467,31 +1585,76 @@ impl ApplicationHandler<AppEvent> for BeamPlayApp {
             } => {
                 self.handle_key(event_loop, &key_event);
             }
-            WindowEvent::RedrawRequested => {
-                self.render_window(event_loop, window_id);
-            }
             _ => {}
         }
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         let now = Instant::now();
-        if now >= self.next_timer_tick {
-            // Tick presenter timer / video scrub bar gently without burning CPU
-            let interval = if self.state.any_video_playing() {
-                Duration::from_millis(200)
-            } else {
-                Duration::from_millis(500)
-            };
-            self.next_timer_tick = now + interval;
+        let mut earliest_wake: Option<Instant> = None;
 
-            if let Some(pres_id) = self.presenter_id {
-                if let Some(host) = self.windows.get(&pres_id) {
+        // 1. Honor finite egui repaint deadlines (hover tooltips, scroll inertia, transitions)
+        for host in self.windows.values_mut() {
+            if let Some(due) = host.next_repaint {
+                if now >= due {
+                    host.next_repaint = None;
                     host.window.request_redraw();
+                } else {
+                    earliest_wake = Some(match earliest_wake {
+                        Some(cur) => cur.min(due),
+                        None => due,
+                    });
                 }
             }
         }
-        event_loop.set_control_flow(ControlFlow::WaitUntil(self.next_timer_tick));
+
+        // 2. Expire active toast cleanly once its 2s window elapses
+        if let Some((_, at)) = &self.state.toast {
+            let expire_at = *at + Duration::from_secs(2);
+            if now >= expire_at {
+                self.state.toast = None;
+                self.request_redraw_presenter();
+            } else {
+                earliest_wake = Some(match earliest_wake {
+                    Some(cur) => cur.min(expire_at),
+                    None => expire_at,
+                });
+            }
+        }
+
+        // 3. Presenter periodic tick:
+        //    - Active video playback: 250ms for smooth scrub bar telemetry
+        //    - Running talk timer: 1000ms (MM:SS resolution)
+        //    - Idle (timer paused, no playing video): 30s (HH:MM wall clock only)
+        if self.presenter_id.is_some() {
+            let interval = if self.state.any_video_playing() {
+                Duration::from_millis(250)
+            } else if self.state.timer.is_running() {
+                Duration::from_secs(1)
+            } else {
+                Duration::from_secs(30)
+            };
+            let max_next = now + interval;
+            if self.next_timer_tick > max_next {
+                self.next_timer_tick = max_next;
+            }
+            if now >= self.next_timer_tick {
+                self.next_timer_tick = now + interval;
+                if self.state.any_video_playing() {
+                    self.update_video_frames(true);
+                }
+                self.request_redraw_presenter();
+            }
+            earliest_wake = Some(match earliest_wake {
+                Some(cur) => cur.min(self.next_timer_tick),
+                None => self.next_timer_tick,
+            });
+        }
+
+        match earliest_wake {
+            Some(deadline) => event_loop.set_control_flow(ControlFlow::WaitUntil(deadline)),
+            None => event_loop.set_control_flow(ControlFlow::Wait),
+        }
     }
 }
 
@@ -1632,7 +1795,8 @@ fn create_mipmapped_rgba_texture(
     let w0 = width.max(1);
     let h0 = height.max(1);
     let max_dim = w0.max(h0);
-    let mip_level_count = (max_dim.ilog2().min(4) + 1).max(1);
+    // 3 mip levels (1x, 0.5x, 0.25x) cover Presenter/Audience downscaling crisply without extra bloat.
+    let mip_level_count = (max_dim.ilog2().min(2) + 1).max(1);
 
     let size = wgpu::Extent3d {
         width: w0,
