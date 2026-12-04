@@ -21,6 +21,7 @@ use crate::state::{
     ScreenOverlay, TextSelection, VideoSlotStatus,
 };
 use crate::ui::audience::draw_audience_ui;
+use crate::ui::highlight::TextHighlightResources;
 use crate::ui::presenter::draw_presenter_ui;
 use crate::ui::{apply_theme, UiAction};
 use crate::video::MpvPlayer;
@@ -109,7 +110,10 @@ impl WindowHost {
             None,
             None,
         );
-        let egui_renderer = egui_wgpu::Renderer::new(device, format, None, 1, false);
+        let mut egui_renderer = egui_wgpu::Renderer::new(device, format, None, 1, false);
+        egui_renderer
+            .callback_resources
+            .insert(TextHighlightResources::new(device, format, PDF_SAMPLER_DESC));
 
         Ok(Self {
             role,
@@ -153,11 +157,25 @@ impl WindowHost {
                 );
             self.full_tex_ids.insert(page, id);
         }
+        if let Some(hl) = self
+            .egui_renderer
+            .callback_resources
+            .get_mut::<TextHighlightResources>()
+        {
+            hl.register_page(device, page, &img.view);
+        }
     }
 
     fn free_full_page(&mut self, page: usize) {
         if let Some(id) = self.full_tex_ids.remove(&page) {
             self.egui_renderer.free_texture(&id);
+        }
+        if let Some(hl) = self
+            .egui_renderer
+            .callback_resources
+            .get_mut::<TextHighlightResources>()
+        {
+            hl.free_page(page);
         }
     }
 

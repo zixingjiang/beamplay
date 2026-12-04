@@ -1,4 +1,5 @@
 pub mod audience;
+pub mod highlight;
 pub mod presenter;
 
 use std::collections::HashMap;
@@ -329,15 +330,42 @@ pub fn draw_slide_surface(
         );
     }
 
-    // Selected PDF text highlights — crisp macOS Preview sky-blue selection style (no border, sharp edges)
+    // Selected PDF text highlights — background-only Multiply/Screen shader so foreground text
+    // stays crisp (black stays pure black on light slides; white stays pure white on dark headers)
     if page == state.current_page && !state.text_selections.is_empty() {
-        if let Some(layout) = state.page_text_layouts.get(&page) {
-            let fill = Color32::from_rgba_unmultiplied(10, 122, 255, 74);
+        if let (Some(_), Some(layout)) = (slide_tex, state.page_text_layouts.get(&page)) {
+            let content_uv = state.notes_layout.content_uv();
+            let sw = slide_rect.width().max(1.0);
+            let sh = slide_rect.height().max(1.0);
+            let u_span = content_uv[2] - content_uv[0];
+            let v_span = content_uv[3] - content_uv[1];
+
+            let mut rects = Vec::new();
             for &sel in &state.text_selections {
                 for norm_r in layout.merged_rects(sel, state.notes_layout) {
-                    let sr = sub_rect(slide_rect, norm_r).expand2(Vec2::new(0.0, 0.5));
-                    painter.rect_filled(sr, CornerRadius::ZERO, fill);
+                    let sr = sub_rect(slide_rect, norm_r)
+                        .expand2(Vec2::new(0.0, 0.5))
+                        .intersect(slide_rect);
+                    if !sr.is_positive() {
+                        continue;
+                    }
+                    let u0 = content_uv[0] + ((sr.left() - slide_rect.left()) / sw) * u_span;
+                    let v0 = content_uv[1] + ((sr.top() - slide_rect.top()) / sh) * v_span;
+                    let u1 = content_uv[0] + ((sr.right() - slide_rect.left()) / sw) * u_span;
+                    let v1 = content_uv[1] + ((sr.bottom() - slide_rect.top()) / sh) * v_span;
+                    rects.push(highlight::HighlightRect {
+                        screen_rect: sr,
+                        uv_rect: [u0, v0, u1, v1],
+                    });
                 }
+            }
+            if !rects.is_empty() {
+                painter.add(highlight::make_paint_callback(
+                    slide_rect,
+                    page,
+                    content_uv,
+                    rects,
+                ));
             }
         }
     }
