@@ -69,7 +69,7 @@ fn run_inspect(pdf_path: &Path, notes_mode: NotesMode) -> Result<()> {
             match item {
                 WorkerOutput::Page(p) => rendered = Some(p),
                 WorkerOutput::Notes(n) => extracted_notes = Some(n),
-                WorkerOutput::TextLayout { .. } => {}
+                WorkerOutput::PageFailed { .. } | WorkerOutput::TextLayout { .. } => {}
             }
         }
         if rendered.is_some() && (!layout.has_notes() || extracted_notes.is_some()) {

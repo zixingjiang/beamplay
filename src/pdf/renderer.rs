@@ -48,6 +48,11 @@ pub struct RenderedPage {
 #[derive(Debug)]
 pub enum WorkerOutput {
     Page(RenderedPage),
+    PageFailed {
+        page: usize,
+        kind: RenderKind,
+        generation: u64,
+    },
     Notes(HashMap<usize, Vec<NoteBlock>>),
     TextLayout {
         page: usize,
@@ -62,7 +67,8 @@ pub struct PdfMeta {
 pub struct PdfWorker {
     cmd_tx: Sender<WorkerCommand>,
     out_rx: Receiver<WorkerOutput>,
-    in_flight: HashSet<(usize, RenderKind)>,
+    /// Tracks `(page, kind) -> latest requested generation` currently queued or rendering.
+    in_flight: HashMap<(usize, RenderKind), u64>,
 }
 
 impl PdfWorker {
@@ -145,10 +151,14 @@ impl PdfWorker {
                         continue;
                     };
 
-                    if let Ok(page) = document.pages().get(req.page as u16) {
-                        if let Ok((width, height, rgba)) =
-                            render_page_cropped(&page, req.target_width, req.crop_uv)
-                        {
+                    let render_result = document
+                        .pages()
+                        .get(req.page as u16)
+                        .map_err(|e| anyhow!("PDF page {} lookup failed: {e}", req.page))
+                        .and_then(|page| render_page_cropped(&page, req.target_width, req.crop_uv));
+
+                    match render_result {
+                        Ok((width, height, rgba)) => {
                             let _ = out_tx.send(WorkerOutput::Page(RenderedPage {
                                 page: req.page,
                                 kind: req.kind,
@@ -169,6 +179,19 @@ impl PdfWorker {
                             }
                             on_ready();
                         }
+                        Err(e) => {
+                            log::warn!(
+                                "Failed to render page {} ({:?}): {e}",
+                                req.page,
+                                req.kind
+                            );
+                            let _ = out_tx.send(WorkerOutput::PageFailed {
+                                page: req.page,
+                                kind: req.kind,
+                                generation: req.generation,
+                            });
+                            on_ready();
+                        }
                     }
                 }
             })
@@ -182,7 +205,7 @@ impl PdfWorker {
             Self {
                 cmd_tx,
                 out_rx,
-                in_flight: HashSet::new(),
+                in_flight: HashMap::new(),
             },
             meta,
         ))
@@ -197,10 +220,11 @@ impl PdfWorker {
         high_priority: bool,
         generation: u64,
     ) {
-        if self.in_flight.contains(&(page, kind)) {
+        let key = (page, kind);
+        if self.in_flight.get(&key) == Some(&generation) && !high_priority {
             return;
         }
-        self.in_flight.insert((page, kind));
+        self.in_flight.insert(key, generation);
         let _ = self.cmd_tx.send(WorkerCommand::Render(RenderRequest {
             page,
             target_width,
@@ -218,8 +242,24 @@ impl PdfWorker {
     pub fn poll_completed(&mut self) -> Vec<WorkerOutput> {
         let mut out = Vec::new();
         while let Ok(item) = self.out_rx.try_recv() {
-            if let WorkerOutput::Page(ref p) = item {
-                self.in_flight.remove(&(p.page, p.kind));
+            match &item {
+                WorkerOutput::Page(p) => {
+                    let key = (p.page, p.kind);
+                    if self.in_flight.get(&key) == Some(&p.generation) {
+                        self.in_flight.remove(&key);
+                    }
+                }
+                WorkerOutput::PageFailed {
+                    page,
+                    kind,
+                    generation,
+                } => {
+                    let key = (*page, *kind);
+                    if self.in_flight.get(&key) == Some(generation) {
+                        self.in_flight.remove(&key);
+                    }
+                }
+                WorkerOutput::Notes(_) | WorkerOutput::TextLayout { .. } => {}
             }
             out.push(item);
         }
@@ -227,7 +267,7 @@ impl PdfWorker {
     }
 
     pub fn cancel_kind(&mut self, kind: RenderKind) {
-        self.in_flight.retain(|(_, k)| *k != kind);
+        self.in_flight.retain(|(_, k), _| *k != kind);
         let _ = self.cmd_tx.send(WorkerCommand::CancelKind(kind));
     }
 }

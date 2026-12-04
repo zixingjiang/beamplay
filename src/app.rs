@@ -573,12 +573,15 @@ impl BeamPlayApp {
         let content_uv = self.state.notes_layout.content_uv();
 
         // 1. Audience 1:1 native-PPI slide pages: current, +1, -1, +2
+        // Promote cached entries (current last so it stays #1 MRU and is never evicted).
         let aud_offsets: [isize; 4] = [0, 1, -1, 2];
         for (idx, off) in aud_offsets.iter().enumerate() {
             let p = cur as isize + off;
             if p >= 0 && (p as usize) < total {
                 let page = p as usize;
-                if !self.audience_cache.contains(&page) {
+                if self.audience_cache.contains(&page) {
+                    self.audience_cache.promote(&page);
+                } else {
                     self.pdf_worker.request(
                         page,
                         self.audience_render_width,
@@ -590,6 +593,7 @@ impl BeamPlayApp {
                 }
             }
         }
+        self.audience_cache.promote(&cur);
 
         // 2. Presenter 1:1 native-PPI slide pages (only when Presenter size differs from Audience)
         if self.presenter_uses_dedicated_render() {
@@ -598,7 +602,9 @@ impl BeamPlayApp {
                 let p = cur as isize + off;
                 if p >= 0 && (p as usize) < total {
                     let page = p as usize;
-                    if !self.presenter_cache.contains(&page) {
+                    if self.presenter_cache.contains(&page) {
+                        self.presenter_cache.promote(&page);
+                    } else {
                         self.pdf_worker.request(
                             page,
                             self.presenter_render_width,
@@ -610,6 +616,7 @@ impl BeamPlayApp {
                     }
                 }
             }
+            self.presenter_cache.promote(&cur);
         }
 
         // 3. Presenter raw PDF notes page (only when NotesViewMode::PdfPage is active)
@@ -622,7 +629,9 @@ impl BeamPlayApp {
                     let p = cur as isize + off;
                     if p >= 0 && (p as usize) < total {
                         let page = p as usize;
-                        if !self.notes_cache.contains(&page) {
+                        if self.notes_cache.contains(&page) {
+                            self.notes_cache.promote(&page);
+                        } else {
                             self.pdf_worker.request(
                                 page,
                                 self.notes_render_width,
@@ -634,6 +643,7 @@ impl BeamPlayApp {
                         }
                     }
                 }
+                self.notes_cache.promote(&cur);
             }
         }
 
@@ -674,7 +684,9 @@ impl BeamPlayApp {
                 {
                     return;
                 }
+                let was_pres_dedicated = self.presenter_uses_dedicated_render();
                 self.audience_render_width = target;
+                let now_pres_dedicated = self.presenter_uses_dedicated_render();
                 self.audience_generation = self.audience_generation.wrapping_add(1);
                 self.audience_cache.clear();
                 self.pdf_worker.cancel_kind(RenderKind::Audience);
@@ -691,6 +703,30 @@ impl BeamPlayApp {
                             self.audience_generation,
                         );
                     }
+                }
+
+                // If Audience resize changed whether Presenter needs its own 1:1 renders, sync Presenter too.
+                if now_pres_dedicated && !was_pres_dedicated {
+                    self.presenter_generation = self.presenter_generation.wrapping_add(1);
+                    self.presenter_cache.clear();
+                    self.pdf_worker.cancel_kind(RenderKind::Presenter);
+                    for (idx, off) in [0isize, 1, -1].iter().enumerate() {
+                        let p = cur as isize + off;
+                        if p >= 0 && (p as usize) < total {
+                            self.pdf_worker.request(
+                                p as usize,
+                                self.presenter_render_width,
+                                content_uv,
+                                RenderKind::Presenter,
+                                idx == 0,
+                                self.presenter_generation,
+                            );
+                        }
+                    }
+                } else if !now_pres_dedicated && was_pres_dedicated {
+                    self.presenter_generation = self.presenter_generation.wrapping_add(1);
+                    self.presenter_cache.clear();
+                    self.pdf_worker.cancel_kind(RenderKind::Presenter);
                 }
             }
             WindowRole::Presenter => {
@@ -861,6 +897,7 @@ impl BeamPlayApp {
                         presenter_dirty = true;
                     }
                 }
+                WorkerOutput::PageFailed { .. } => {}
                 WorkerOutput::Page(item) => {
                     // Drop stale results from superseded render generations
                     let stale = match item.kind {
@@ -872,6 +909,7 @@ impl BeamPlayApp {
                     if stale {
                         continue;
                     }
+                    let cur_page = self.state.current_page;
                     match item.kind {
                         RenderKind::Audience => {
                             let img = create_rgba_texture(
@@ -882,8 +920,30 @@ impl BeamPlayApp {
                                 item.height,
                                 &item.rgba,
                             );
-                            if self.audience_cache.len() == self.audience_cache.cap().get() {
-                                if let Some((evicted_page, _)) = self.audience_cache.pop_lru() {
+                            if let Some(aud_id) = self.audience_id {
+                                if let Some(host) = self.windows.get_mut(&aud_id) {
+                                    host.register_slide_page(&gpu.device, item.page, &img);
+                                }
+                            }
+                            // Also populate Presenter if sharing or as an instant fallback until
+                            // Presenter's dedicated 1:1 render arrives (~3ms).
+                            if !presenter_dedicated || !self.presenter_cache.contains(&item.page) {
+                                if let Some(pres_id) = self.presenter_id {
+                                    if let Some(host) = self.windows.get_mut(&pres_id) {
+                                        host.register_slide_page(&gpu.device, item.page, &img);
+                                    }
+                                }
+                                if item.page == cur_page {
+                                    presenter_dirty = true;
+                                }
+                            }
+                            if let Some(evicted_page) = insert_lru_protecting_current(
+                                &mut self.audience_cache,
+                                item.page,
+                                img,
+                                cur_page,
+                            ) {
+                                if evicted_page != cur_page {
                                     if let Some(aud_id) = self.audience_id {
                                         if let Some(host) = self.windows.get_mut(&aud_id) {
                                             host.free_slide_page(evicted_page);
@@ -898,25 +958,7 @@ impl BeamPlayApp {
                                     }
                                 }
                             }
-                            if let Some(aud_id) = self.audience_id {
-                                if let Some(host) = self.windows.get_mut(&aud_id) {
-                                    host.register_slide_page(&gpu.device, item.page, &img);
-                                }
-                            }
-                            // Also populate Presenter if sharing or as an instant fallback until
-                            // Presenter's dedicated 1:1 render arrives (~3ms).
-                            if !presenter_dedicated || !self.presenter_cache.contains(&item.page) {
-                                if let Some(pres_id) = self.presenter_id {
-                                    if let Some(host) = self.windows.get_mut(&pres_id) {
-                                        host.register_slide_page(&gpu.device, item.page, &img);
-                                    }
-                                }
-                                if item.page == self.state.current_page {
-                                    presenter_dirty = true;
-                                }
-                            }
-                            self.audience_cache.put(item.page, img);
-                            if item.page == self.state.current_page {
+                            if item.page == cur_page {
                                 audience_dirty = true;
                             }
                         }
@@ -929,8 +971,18 @@ impl BeamPlayApp {
                                 item.height,
                                 &item.rgba,
                             );
-                            if self.presenter_cache.len() == self.presenter_cache.cap().get() {
-                                if let Some((evicted_page, _)) = self.presenter_cache.pop_lru() {
+                            if let Some(pres_id) = self.presenter_id {
+                                if let Some(host) = self.windows.get_mut(&pres_id) {
+                                    host.register_slide_page(&gpu.device, item.page, &img);
+                                }
+                            }
+                            if let Some(evicted_page) = insert_lru_protecting_current(
+                                &mut self.presenter_cache,
+                                item.page,
+                                img,
+                                cur_page,
+                            ) {
+                                if evicted_page != cur_page {
                                     if let Some(pres_id) = self.presenter_id {
                                         if let Some(host) = self.windows.get_mut(&pres_id) {
                                             if let Some(aud_img) =
@@ -948,13 +1000,7 @@ impl BeamPlayApp {
                                     }
                                 }
                             }
-                            if let Some(pres_id) = self.presenter_id {
-                                if let Some(host) = self.windows.get_mut(&pres_id) {
-                                    host.register_slide_page(&gpu.device, item.page, &img);
-                                }
-                            }
-                            self.presenter_cache.put(item.page, img);
-                            if item.page == self.state.current_page {
+                            if item.page == cur_page {
                                 presenter_dirty = true;
                             }
                         }
@@ -967,8 +1013,18 @@ impl BeamPlayApp {
                                 item.height,
                                 &item.rgba,
                             );
-                            if self.notes_cache.len() == self.notes_cache.cap().get() {
-                                if let Some((evicted_page, _)) = self.notes_cache.pop_lru() {
+                            if let Some(pres_id) = self.presenter_id {
+                                if let Some(host) = self.windows.get_mut(&pres_id) {
+                                    host.register_notes_page(&gpu.device, item.page, &img);
+                                }
+                            }
+                            if let Some(evicted_page) = insert_lru_protecting_current(
+                                &mut self.notes_cache,
+                                item.page,
+                                img,
+                                cur_page,
+                            ) {
+                                if evicted_page != cur_page {
                                     if let Some(pres_id) = self.presenter_id {
                                         if let Some(host) = self.windows.get_mut(&pres_id) {
                                             host.free_notes_page(evicted_page);
@@ -976,13 +1032,7 @@ impl BeamPlayApp {
                                     }
                                 }
                             }
-                            if let Some(pres_id) = self.presenter_id {
-                                if let Some(host) = self.windows.get_mut(&pres_id) {
-                                    host.register_notes_page(&gpu.device, item.page, &img);
-                                }
-                            }
-                            self.notes_cache.put(item.page, img);
-                            if item.page == self.state.current_page {
+                            if item.page == cur_page {
                                 presenter_dirty = true;
                             }
                         }
@@ -1714,6 +1764,38 @@ impl BeamPlayApp {
         let device = Arc::clone(&gpu.device);
         let queue = Arc::clone(&gpu.queue);
 
+        // Self-healing guard: if the active slide texture is missing on this window, rebind from
+        // cache immediately or ensure a high-priority render is queued so it can never get stuck.
+        let cur_page = self.state.current_page;
+        let mut need_rerender = false;
+        if let Some(host) = self.windows.get_mut(&window_id) {
+            if !host.slide_tex_ids.contains_key(&cur_page) {
+                let cached_img = match host.role {
+                    WindowRole::Presenter => self
+                        .presenter_cache
+                        .peek(&cur_page)
+                        .or_else(|| self.audience_cache.peek(&cur_page)),
+                    WindowRole::Audience => self.audience_cache.peek(&cur_page),
+                };
+                if let Some(img) = cached_img {
+                    host.register_slide_page(&device, cur_page, img);
+                } else {
+                    need_rerender = true;
+                }
+            }
+            if host.role == WindowRole::Presenter
+                && self.state.notes_view_mode == NotesViewMode::PdfPage
+                && !host.notes_tex_ids.contains_key(&cur_page)
+            {
+                if let Some(img) = self.notes_cache.peek(&cur_page) {
+                    host.register_notes_page(&device, cur_page, img);
+                }
+            }
+        }
+        if need_rerender {
+            self.schedule_prerender();
+        }
+
         let mut actions = Vec::new();
         let ready_video_indices: HashMap<usize, bool> = self
             .video_slots
@@ -2113,5 +2195,58 @@ fn create_rgba_texture(
         view,
         width,
         height,
+    }
+}
+
+/// Insert `page` into `cache`, evicting the least-recently-used entry if full while guaranteeing
+/// `protected` (`current_page`) is never evicted when capacity >= 2.
+fn insert_lru_protecting_current<V>(
+    cache: &mut LruCache<usize, V>,
+    page: usize,
+    val: V,
+    protected: usize,
+) -> Option<usize> {
+    if cache.contains(&page) {
+        cache.put(page, val);
+        if page != protected {
+            cache.promote(&protected);
+        }
+        return None;
+    }
+
+    let mut evicted = None;
+    if cache.len() >= cache.cap().get() {
+        cache.promote(&protected);
+        evicted = cache.pop_lru().map(|(k, _)| k);
+    }
+    cache.put(page, val);
+    if page != protected {
+        cache.promote(&protected);
+    }
+    evicted
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lru_eviction_never_evicts_current_page() {
+        let mut cache = LruCache::new(NonZeroUsize::new(4).unwrap());
+        // Simulate filling cache with pages 0, 1, 2, 3 (0 is oldest)
+        for p in 0..4 {
+            assert_eq!(insert_lru_protecting_current(&mut cache, p, p, p), None);
+        }
+        // User jumps back to oldest page 0 and background prefetch loads pages 4, 5, 6
+        let current = 0;
+        for next in [4usize, 5, 6] {
+            let evicted = insert_lru_protecting_current(&mut cache, next, next, current);
+            assert_ne!(
+                evicted,
+                Some(current),
+                "current page {current} must never be evicted when inserting {next}"
+            );
+            assert!(cache.contains(&current));
+        }
     }
 }
