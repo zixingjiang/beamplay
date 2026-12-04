@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, Context, Result};
@@ -15,10 +15,10 @@ use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::monitor::MonitorHandle;
 use winit::window::{Fullscreen, Window, WindowAttributes, WindowId};
 
-use crate::pdf::{extract_annotations, PdfWorker, RenderKind, RenderedPage, WorkerOutput};
+use crate::pdf::{extract_annotations, PdfWorker, RenderKind, WorkerOutput};
 use crate::state::{
-    step_video_speed, NotesMode, PageAnnotations, PenStroke, PointerTool, PresentationState,
-    ScreenOverlay, TextSelection, VideoSlotStatus,
+    step_video_speed, NotesLayout, NotesMode, NotesViewMode, PageAnnotations, PenStroke,
+    PointerTool, PresentationState, ScreenOverlay, TextSelection, VideoSlotStatus,
 };
 use crate::ui::audience::draw_audience_ui;
 use crate::ui::highlight::TextHighlightResources;
@@ -62,7 +62,8 @@ struct WindowHost {
     egui_ctx: egui::Context,
     egui_state: egui_winit::State,
     egui_renderer: egui_wgpu::Renderer,
-    full_tex_ids: HashMap<usize, egui::TextureId>,
+    slide_tex_ids: HashMap<usize, egui::TextureId>,
+    notes_tex_ids: HashMap<usize, egui::TextureId>,
     thumb_tex_ids: HashMap<usize, egui::TextureId>,
     video_tex_ids: HashMap<usize, egui::TextureId>,
     next_repaint: Option<Instant>,
@@ -127,7 +128,8 @@ impl WindowHost {
             egui_ctx,
             egui_state,
             egui_renderer,
-            full_tex_ids: HashMap::new(),
+            slide_tex_ids: HashMap::new(),
+            notes_tex_ids: HashMap::new(),
             thumb_tex_ids: HashMap::new(),
             video_tex_ids: HashMap::new(),
             next_repaint: None,
@@ -151,24 +153,21 @@ impl WindowHost {
         self.surface.configure(device, &self.surface_config);
     }
 
-    fn register_full_page(&mut self, device: &wgpu::Device, page: usize, img: &GpuImage) {
-        if let Some(old_id) = self.full_tex_ids.get(&page).copied() {
-            self.egui_renderer
-                .update_egui_texture_from_wgpu_texture_with_sampler_options(
-                    device,
-                    &img.view,
-                    PDF_SAMPLER_DESC,
-                    old_id,
-                );
+    fn register_slide_page(&mut self, device: &wgpu::Device, page: usize, img: &GpuImage) {
+        if let Some(old_id) = self.slide_tex_ids.get(&page).copied() {
+            self.egui_renderer.update_egui_texture_from_wgpu_texture(
+                device,
+                &img.view,
+                wgpu::FilterMode::Linear,
+                old_id,
+            );
         } else {
-            let id = self
-                .egui_renderer
-                .register_native_texture_with_sampler_options(
-                    device,
-                    &img.view,
-                    PDF_SAMPLER_DESC,
-                );
-            self.full_tex_ids.insert(page, id);
+            let id = self.egui_renderer.register_native_texture(
+                device,
+                &img.view,
+                wgpu::FilterMode::Linear,
+            );
+            self.slide_tex_ids.insert(page, id);
         }
         if let Some(hl) = self
             .egui_renderer
@@ -179,8 +178,8 @@ impl WindowHost {
         }
     }
 
-    fn free_full_page(&mut self, page: usize) {
-        if let Some(id) = self.full_tex_ids.remove(&page) {
+    fn free_slide_page(&mut self, page: usize) {
+        if let Some(id) = self.slide_tex_ids.remove(&page) {
             self.egui_renderer.free_texture(&id);
         }
         if let Some(hl) = self
@@ -189,6 +188,44 @@ impl WindowHost {
             .get_mut::<TextHighlightResources>()
         {
             hl.free_page(page);
+        }
+    }
+
+    fn register_notes_page(&mut self, device: &wgpu::Device, page: usize, img: &GpuImage) {
+        if let Some(old_id) = self.notes_tex_ids.get(&page).copied() {
+            self.egui_renderer.update_egui_texture_from_wgpu_texture(
+                device,
+                &img.view,
+                wgpu::FilterMode::Linear,
+                old_id,
+            );
+        } else {
+            let id = self.egui_renderer.register_native_texture(
+                device,
+                &img.view,
+                wgpu::FilterMode::Linear,
+            );
+            self.notes_tex_ids.insert(page, id);
+        }
+    }
+
+    fn free_notes_page(&mut self, page: usize) {
+        if let Some(id) = self.notes_tex_ids.remove(&page) {
+            self.egui_renderer.free_texture(&id);
+        }
+    }
+
+    fn clear_all_pdf_textures(&mut self) {
+        let slide_pages: Vec<usize> = self.slide_tex_ids.keys().copied().collect();
+        for p in slide_pages {
+            self.free_slide_page(p);
+        }
+        let notes_pages: Vec<usize> = self.notes_tex_ids.keys().copied().collect();
+        for p in notes_pages {
+            self.free_notes_page(p);
+        }
+        for (_, id) in self.thumb_tex_ids.drain() {
+            self.egui_renderer.free_texture(&id);
         }
     }
 
@@ -255,10 +292,17 @@ pub struct BeamPlayApp {
     windows: HashMap<WindowId, WindowHost>,
     presenter_id: Option<WindowId>,
     audience_id: Option<WindowId>,
-    full_cache: LruCache<usize, GpuImage>,
+    rendered_layout: NotesLayout,
+    audience_cache: LruCache<usize, GpuImage>,
+    presenter_cache: LruCache<usize, GpuImage>,
+    notes_cache: LruCache<usize, GpuImage>,
     thumb_cache: HashMap<usize, GpuImage>,
-    last_render_width: u32,
-    full_generation: u64,
+    audience_render_width: u32,
+    audience_generation: u64,
+    presenter_render_width: u32,
+    presenter_generation: u64,
+    notes_render_width: u32,
+    notes_generation: u64,
     thumb_render_width: u32,
     thumb_generation: u64,
     next_timer_tick: Instant,
@@ -312,6 +356,7 @@ pub fn run(config: LaunchConfig) -> Result<()> {
         PageAnnotations::default(),
     );
 
+    let initial_layout = state.notes_layout;
     let mut app = BeamPlayApp {
         config,
         proxy,
@@ -322,10 +367,17 @@ pub fn run(config: LaunchConfig) -> Result<()> {
         windows: HashMap::new(),
         presenter_id: None,
         audience_id: None,
-        full_cache: LruCache::new(NonZeroUsize::new(6).unwrap()),
+        rendered_layout: initial_layout,
+        audience_cache: LruCache::new(NonZeroUsize::new(6).unwrap()),
+        presenter_cache: LruCache::new(NonZeroUsize::new(4).unwrap()),
+        notes_cache: LruCache::new(NonZeroUsize::new(2).unwrap()),
         thumb_cache: HashMap::new(),
-        last_render_width: 0,
-        full_generation: 1,
+        audience_render_width: 0,
+        audience_generation: 1,
+        presenter_render_width: 0,
+        presenter_generation: 1,
+        notes_render_width: 0,
+        notes_generation: 1,
         thumb_render_width: 0,
         thumb_generation: 1,
         next_timer_tick: Instant::now() + Duration::from_secs(1),
@@ -469,79 +521,270 @@ impl BeamPlayApp {
         Ok(())
     }
 
-    fn desired_full_render_width(&self) -> u32 {
-        let mut max_content_w = 1280u32;
-        for host in self.windows.values() {
-            let content_w = match host.role {
-                WindowRole::Audience => host.surface_config.width,
-                WindowRole::Presenter => {
-                    if self.state.notes_layout.has_notes() {
-                        (host.surface_config.width * 55) / 100
-                    } else {
-                        host.surface_config.width
-                    }
-                }
-            };
-            max_content_w = max_content_w.max(content_w);
+    fn initial_audience_slide_width(&self) -> u32 {
+        let (pw, ph) = self.state.current_page_size();
+        let aspect = self.state.notes_layout.content_aspect(pw, ph).max(0.1);
+        if let Some(aud_id) = self.audience_id {
+            if let Some(host) = self.windows.get(&aud_id) {
+                let cw = host.surface_config.width.max(1) as f32;
+                let ch = host.surface_config.height.max(1) as f32;
+                let fitted_w = if cw / ch > aspect { ch * aspect } else { cw };
+                return (fitted_w.round() as u32).clamp(320, 3840);
+            }
         }
-        // Double-width Beamer notes pages contain 2 slides side-by-side; scale up so each half stays Retina sharp.
-        let mult = match self.state.notes_layout {
-            crate::state::NotesLayout::Right | crate::state::NotesLayout::Left => 2,
-            _ => 1,
-        };
-        (max_content_w * mult).clamp(1280, 3840)
+        1920
+    }
+
+    fn presenter_uses_dedicated_render(&self) -> bool {
+        !self.config.single_window
+            && self.presenter_render_width > 0
+            && self.presenter_render_width.abs_diff(self.audience_render_width) > 24
+    }
+
+    fn invalidate_all_pdf_caches(&mut self) {
+        self.audience_cache.clear();
+        self.presenter_cache.clear();
+        self.notes_cache.clear();
+        self.thumb_cache.clear();
+        for host in self.windows.values_mut() {
+            host.clear_all_pdf_textures();
+        }
+        self.audience_generation = self.audience_generation.wrapping_add(1);
+        self.presenter_generation = self.presenter_generation.wrapping_add(1);
+        self.notes_generation = self.notes_generation.wrapping_add(1);
+        self.thumb_generation = self.thumb_generation.wrapping_add(1);
+        self.pdf_worker.cancel_kind(RenderKind::Audience);
+        self.pdf_worker.cancel_kind(RenderKind::Presenter);
+        self.pdf_worker.cancel_kind(RenderKind::NotesPage);
+        self.pdf_worker.cancel_kind(RenderKind::Thumbnail);
+        self.rendered_layout = self.state.notes_layout;
     }
 
     fn schedule_prerender(&mut self) {
-        let target_w = self.desired_full_render_width();
-        if self.last_render_width == 0 {
-            self.last_render_width = target_w;
-        } else if target_w.abs_diff(self.last_render_width) > 400 {
-            self.last_render_width = target_w;
-            self.full_generation = self.full_generation.wrapping_add(1);
-            self.full_cache.clear();
-            for host in self.windows.values_mut() {
-                let ids: Vec<usize> = host.full_tex_ids.keys().copied().collect();
-                for p in ids {
-                    host.free_full_page(p);
-                }
-            }
-            self.pdf_worker.cancel_kind(RenderKind::Full);
+        if self.rendered_layout != self.state.notes_layout {
+            self.invalidate_all_pdf_caches();
+        }
+        if self.audience_render_width == 0 {
+            self.audience_render_width = self.initial_audience_slide_width();
         }
 
         let cur = self.state.current_page;
         let total = self.state.total_pages;
+        let content_uv = self.state.notes_layout.content_uv();
 
-        // Priority order: current, +1, -1, +2 (keeps flip latency instant without bloating VRAM)
-        let offsets: [isize; 4] = [0, 1, -1, 2];
-        for (idx, off) in offsets.iter().enumerate() {
+        // 1. Audience 1:1 native-PPI slide pages: current, +1, -1, +2
+        let aud_offsets: [isize; 4] = [0, 1, -1, 2];
+        for (idx, off) in aud_offsets.iter().enumerate() {
             let p = cur as isize + off;
             if p >= 0 && (p as usize) < total {
                 let page = p as usize;
-                if !self.full_cache.contains(&page) {
+                if !self.audience_cache.contains(&page) {
                     self.pdf_worker.request(
                         page,
-                        self.last_render_width,
-                        RenderKind::Full,
+                        self.audience_render_width,
+                        content_uv,
+                        RenderKind::Audience,
                         idx == 0,
-                        self.full_generation,
+                        self.audience_generation,
                     );
                 }
             }
         }
 
-        // Lazily render any missing thumbnails at the current native-PPI target width.
+        // 2. Presenter 1:1 native-PPI slide pages (only when Presenter size differs from Audience)
+        if self.presenter_uses_dedicated_render() {
+            let pres_offsets: [isize; 3] = [0, 1, -1];
+            for (idx, off) in pres_offsets.iter().enumerate() {
+                let p = cur as isize + off;
+                if p >= 0 && (p as usize) < total {
+                    let page = p as usize;
+                    if !self.presenter_cache.contains(&page) {
+                        self.pdf_worker.request(
+                            page,
+                            self.presenter_render_width,
+                            content_uv,
+                            RenderKind::Presenter,
+                            idx == 0,
+                            self.presenter_generation,
+                        );
+                    }
+                }
+            }
+        }
+
+        // 3. Presenter raw PDF notes page (only when NotesViewMode::PdfPage is active)
+        if !self.config.single_window
+            && self.state.notes_view_mode == NotesViewMode::PdfPage
+            && self.notes_render_width > 0
+        {
+            if let Some(notes_uv) = self.state.notes_layout.notes_uv() {
+                for (idx, off) in [0isize, 1].iter().enumerate() {
+                    let p = cur as isize + off;
+                    if p >= 0 && (p as usize) < total {
+                        let page = p as usize;
+                        if !self.notes_cache.contains(&page) {
+                            self.pdf_worker.request(
+                                page,
+                                self.notes_render_width,
+                                notes_uv,
+                                RenderKind::NotesPage,
+                                idx == 0,
+                                self.notes_generation,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
+        // 4. Cropped slide thumbnails at 1:1 native display PPI
         if !self.config.single_window && self.thumb_render_width > 0 {
             for page in pages_around(cur, total) {
                 if !self.thumb_cache.contains_key(&page) {
                     self.pdf_worker.request(
                         page,
                         self.thumb_render_width,
+                        content_uv,
                         RenderKind::Thumbnail,
                         false,
                         self.thumb_generation,
                     );
                 }
+            }
+        }
+    }
+
+    /// Re-render Audience or Presenter slides in-place whenever their exact displayed physical
+    /// pixel width changes, keeping both views at crisp 1:1 native Retina PPI without blank flashes.
+    fn sync_slide_ppi(&mut self, role: WindowRole, desired_phys_w: Option<u32>, dragging: bool) {
+        if dragging {
+            return;
+        }
+        let Some(target) = desired_phys_w else {
+            return;
+        };
+        let target = target.clamp(256, 3840);
+        let content_uv = self.state.notes_layout.content_uv();
+        let cur = self.state.current_page;
+        let total = self.state.total_pages;
+
+        match role {
+            WindowRole::Audience => {
+                if self.audience_render_width != 0 && target.abs_diff(self.audience_render_width) < 4
+                {
+                    return;
+                }
+                self.audience_render_width = target;
+                self.audience_generation = self.audience_generation.wrapping_add(1);
+                self.audience_cache.clear();
+                self.pdf_worker.cancel_kind(RenderKind::Audience);
+
+                for (idx, off) in [0isize, 1, -1, 2].iter().enumerate() {
+                    let p = cur as isize + off;
+                    if p >= 0 && (p as usize) < total {
+                        self.pdf_worker.request(
+                            p as usize,
+                            self.audience_render_width,
+                            content_uv,
+                            RenderKind::Audience,
+                            idx == 0,
+                            self.audience_generation,
+                        );
+                    }
+                }
+            }
+            WindowRole::Presenter => {
+                if self.presenter_render_width != 0
+                    && target.abs_diff(self.presenter_render_width) < 4
+                {
+                    return;
+                }
+                let was_dedicated = self.presenter_uses_dedicated_render();
+                self.presenter_render_width = target;
+                let now_dedicated = self.presenter_uses_dedicated_render();
+
+                if now_dedicated {
+                    self.presenter_generation = self.presenter_generation.wrapping_add(1);
+                    self.presenter_cache.clear();
+                    self.pdf_worker.cancel_kind(RenderKind::Presenter);
+
+                    for (idx, off) in [0isize, 1, -1].iter().enumerate() {
+                        let p = cur as isize + off;
+                        if p >= 0 && (p as usize) < total {
+                            self.pdf_worker.request(
+                                p as usize,
+                                self.presenter_render_width,
+                                content_uv,
+                                RenderKind::Presenter,
+                                idx == 0,
+                                self.presenter_generation,
+                            );
+                        }
+                    }
+                } else if was_dedicated {
+                    // Presenter width now matches Audience — share Audience textures directly.
+                    self.presenter_generation = self.presenter_generation.wrapping_add(1);
+                    self.presenter_cache.clear();
+                    self.pdf_worker.cancel_kind(RenderKind::Presenter);
+                    if let (Some(gpu), Some(pres_id)) = (self.gpu.as_ref(), self.presenter_id) {
+                        if let Some(pres_host) = self.windows.get_mut(&pres_id) {
+                            for (&page, img) in self.audience_cache.iter() {
+                                pres_host.register_slide_page(&gpu.device, page, img);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn sync_notes_ppi(&mut self, desired_phys_w: Option<u32>, dragging: bool) {
+        if self.config.single_window
+            || dragging
+            || self.state.notes_view_mode != NotesViewMode::PdfPage
+        {
+            return;
+        }
+        let Some(notes_uv) = self.state.notes_layout.notes_uv() else {
+            return;
+        };
+        let Some(target) = desired_phys_w else {
+            return;
+        };
+        let target = target.clamp(320, 3840);
+        if self.notes_render_width != 0 && target.abs_diff(self.notes_render_width) < 4 {
+            // Ensure current page is requested even if width didn't change (e.g. just switched to PDF mode)
+            if !self.notes_cache.contains(&self.state.current_page) {
+                self.pdf_worker.request(
+                    self.state.current_page,
+                    self.notes_render_width,
+                    notes_uv,
+                    RenderKind::NotesPage,
+                    true,
+                    self.notes_generation,
+                );
+            }
+            return;
+        }
+
+        self.notes_render_width = target;
+        self.notes_generation = self.notes_generation.wrapping_add(1);
+        self.notes_cache.clear();
+        self.pdf_worker.cancel_kind(RenderKind::NotesPage);
+
+        let cur = self.state.current_page;
+        let total = self.state.total_pages;
+        for (idx, off) in [0isize, 1].iter().enumerate() {
+            let p = cur as isize + off;
+            if p >= 0 && (p as usize) < total {
+                self.pdf_worker.request(
+                    p as usize,
+                    self.notes_render_width,
+                    notes_uv,
+                    RenderKind::NotesPage,
+                    idx == 0,
+                    self.notes_generation,
+                );
             }
         }
     }
@@ -565,10 +808,12 @@ impl BeamPlayApp {
 
         let cur = self.state.current_page;
         let total = self.state.total_pages;
+        let content_uv = self.state.notes_layout.content_uv();
         for page in pages_around(cur, total) {
             self.pdf_worker.request(
                 page,
                 self.thumb_render_width,
+                content_uv,
                 RenderKind::Thumbnail,
                 false,
                 self.thumb_generation,
@@ -588,6 +833,7 @@ impl BeamPlayApp {
 
         let mut audience_dirty = false;
         let mut presenter_dirty = false;
+        let presenter_dedicated = self.presenter_uses_dedicated_render();
 
         for output in completed {
             match output {
@@ -618,33 +864,129 @@ impl BeamPlayApp {
                 WorkerOutput::Page(item) => {
                     // Drop stale results from superseded render generations
                     let stale = match item.kind {
-                        RenderKind::Full => item.generation != self.full_generation,
+                        RenderKind::Audience => item.generation != self.audience_generation,
+                        RenderKind::Presenter => item.generation != self.presenter_generation,
+                        RenderKind::NotesPage => item.generation != self.notes_generation,
                         RenderKind::Thumbnail => item.generation != self.thumb_generation,
                     };
                     if stale {
                         continue;
                     }
                     match item.kind {
-                        RenderKind::Full => {
-                            let img = create_gpu_image(&gpu.device, &gpu.queue, &item);
-                            if self.full_cache.len() == self.full_cache.cap().get() {
-                                if let Some((evicted_page, _)) = self.full_cache.pop_lru() {
-                                    for host in self.windows.values_mut() {
-                                        host.free_full_page(evicted_page);
+                        RenderKind::Audience => {
+                            let img = create_rgba_texture(
+                                &gpu.device,
+                                &gpu.queue,
+                                &format!("pdf-audience-{}", item.page),
+                                item.width,
+                                item.height,
+                                &item.rgba,
+                            );
+                            if self.audience_cache.len() == self.audience_cache.cap().get() {
+                                if let Some((evicted_page, _)) = self.audience_cache.pop_lru() {
+                                    if let Some(aud_id) = self.audience_id {
+                                        if let Some(host) = self.windows.get_mut(&aud_id) {
+                                            host.free_slide_page(evicted_page);
+                                        }
+                                    }
+                                    if !self.presenter_cache.contains(&evicted_page) {
+                                        if let Some(pres_id) = self.presenter_id {
+                                            if let Some(host) = self.windows.get_mut(&pres_id) {
+                                                host.free_slide_page(evicted_page);
+                                            }
+                                        }
                                     }
                                 }
                             }
-                            for host in self.windows.values_mut() {
-                                host.register_full_page(&gpu.device, item.page, &img);
+                            if let Some(aud_id) = self.audience_id {
+                                if let Some(host) = self.windows.get_mut(&aud_id) {
+                                    host.register_slide_page(&gpu.device, item.page, &img);
+                                }
                             }
-                            self.full_cache.put(item.page, img);
+                            // Also populate Presenter if sharing or as an instant fallback until
+                            // Presenter's dedicated 1:1 render arrives (~3ms).
+                            if !presenter_dedicated || !self.presenter_cache.contains(&item.page) {
+                                if let Some(pres_id) = self.presenter_id {
+                                    if let Some(host) = self.windows.get_mut(&pres_id) {
+                                        host.register_slide_page(&gpu.device, item.page, &img);
+                                    }
+                                }
+                                if item.page == self.state.current_page {
+                                    presenter_dirty = true;
+                                }
+                            }
+                            self.audience_cache.put(item.page, img);
                             if item.page == self.state.current_page {
                                 audience_dirty = true;
+                            }
+                        }
+                        RenderKind::Presenter => {
+                            let img = create_rgba_texture(
+                                &gpu.device,
+                                &gpu.queue,
+                                &format!("pdf-presenter-{}", item.page),
+                                item.width,
+                                item.height,
+                                &item.rgba,
+                            );
+                            if self.presenter_cache.len() == self.presenter_cache.cap().get() {
+                                if let Some((evicted_page, _)) = self.presenter_cache.pop_lru() {
+                                    if let Some(pres_id) = self.presenter_id {
+                                        if let Some(host) = self.windows.get_mut(&pres_id) {
+                                            if let Some(aud_img) =
+                                                self.audience_cache.peek(&evicted_page)
+                                            {
+                                                host.register_slide_page(
+                                                    &gpu.device,
+                                                    evicted_page,
+                                                    aud_img,
+                                                );
+                                            } else {
+                                                host.free_slide_page(evicted_page);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if let Some(pres_id) = self.presenter_id {
+                                if let Some(host) = self.windows.get_mut(&pres_id) {
+                                    host.register_slide_page(&gpu.device, item.page, &img);
+                                }
+                            }
+                            self.presenter_cache.put(item.page, img);
+                            if item.page == self.state.current_page {
+                                presenter_dirty = true;
+                            }
+                        }
+                        RenderKind::NotesPage => {
+                            let img = create_rgba_texture(
+                                &gpu.device,
+                                &gpu.queue,
+                                &format!("pdf-notes-{}", item.page),
+                                item.width,
+                                item.height,
+                                &item.rgba,
+                            );
+                            if self.notes_cache.len() == self.notes_cache.cap().get() {
+                                if let Some((evicted_page, _)) = self.notes_cache.pop_lru() {
+                                    if let Some(pres_id) = self.presenter_id {
+                                        if let Some(host) = self.windows.get_mut(&pres_id) {
+                                            host.free_notes_page(evicted_page);
+                                        }
+                                    }
+                                }
+                            }
+                            if let Some(pres_id) = self.presenter_id {
+                                if let Some(host) = self.windows.get_mut(&pres_id) {
+                                    host.register_notes_page(&gpu.device, item.page, &img);
+                                }
+                            }
+                            self.notes_cache.put(item.page, img);
+                            if item.page == self.state.current_page {
                                 presenter_dirty = true;
                             }
                         }
                         RenderKind::Thumbnail => {
-                            // Thumbnails are already rendered at 1:1 native display PPI; skip mipmaps.
                             let img = create_rgba_texture(
                                 &gpu.device,
                                 &gpu.queue,
@@ -653,8 +995,10 @@ impl BeamPlayApp {
                                 item.height,
                                 &item.rgba,
                             );
-                            for host in self.windows.values_mut() {
-                                host.register_thumbnail(&gpu.device, item.page, &img);
+                            if let Some(pres_id) = self.presenter_id {
+                                if let Some(host) = self.windows.get_mut(&pres_id) {
+                                    host.register_thumbnail(&gpu.device, item.page, &img);
+                                }
                             }
                             self.thumb_cache.insert(item.page, img);
                             presenter_dirty = true;
@@ -1383,7 +1727,8 @@ impl BeamPlayApp {
         };
 
         let raw_input = host.egui_state.take_egui_input(&host.window);
-        let current_tex = host.full_tex_ids.get(&self.state.current_page).copied();
+        let current_tex = host.slide_tex_ids.get(&self.state.current_page).copied();
+        let notes_tex = host.notes_tex_ids.get(&self.state.current_page).copied();
         let active_video_textures: HashMap<usize, egui::TextureId> = host
             .video_tex_ids
             .iter()
@@ -1391,7 +1736,8 @@ impl BeamPlayApp {
             .map(|(&idx, &tid)| (idx, tid))
             .collect();
 
-        let full_output = host.egui_ctx.run(raw_input, |ctx| match host.role {
+        let role = host.role;
+        let full_output = host.egui_ctx.run(raw_input, |ctx| match role {
             WindowRole::Audience => {
                 actions = draw_audience_ui(ctx, &self.state, current_tex, &active_video_textures);
             }
@@ -1400,6 +1746,7 @@ impl BeamPlayApp {
                     ctx,
                     &self.state,
                     current_tex,
+                    notes_tex,
                     &active_video_textures,
                     &host.thumb_tex_ids,
                 );
@@ -1484,9 +1831,17 @@ impl BeamPlayApp {
         queue.submit(Some(encoder.finish()));
         output_frame.present();
 
+        let desired_slide_phys_w = host
+            .egui_ctx
+            .data(|d| d.get_temp::<u32>(egui::Id::new("beamplay_desired_slide_phys_w")));
+        let mut desired_notes_phys_w: Option<u32> = None;
         let mut desired_thumb_phys_w: Option<u32> = None;
         let mut filmstrip_dragging = false;
-        if host.role == WindowRole::Presenter {
+        let mut splitter_dragging = false;
+        if role == WindowRole::Presenter {
+            desired_notes_phys_w = host
+                .egui_ctx
+                .data(|d| d.get_temp::<u32>(egui::Id::new("beamplay_desired_notes_phys_w")));
             desired_thumb_phys_w = host
                 .egui_ctx
                 .data(|d| d.get_temp::<u32>(egui::Id::new("beamplay_desired_thumb_phys_w")));
@@ -1494,12 +1849,19 @@ impl BeamPlayApp {
                 .egui_ctx
                 .data(|d| d.get_temp::<bool>(egui::Id::new("beamplay_filmstrip_dragging")))
                 .unwrap_or(false);
+            splitter_dragging = host
+                .egui_ctx
+                .data(|d| d.get_temp::<bool>(egui::Id::new("beamplay_splitter_dragging")))
+                .unwrap_or(false);
         }
 
         for id in &full_output.textures_delta.free {
             host.egui_renderer.free_texture(id);
         }
 
+        let any_dragging = filmstrip_dragging || splitter_dragging;
+        self.sync_slide_ppi(role, desired_slide_phys_w, any_dragging);
+        self.sync_notes_ppi(desired_notes_phys_w, any_dragging);
         self.sync_thumbnail_ppi(desired_thumb_phys_w, filmstrip_dragging);
 
         if !actions.is_empty() {
@@ -1670,15 +2032,15 @@ fn open_external_uri(uri: &str) {
 }
 
 const PDF_SAMPLER_DESC: wgpu::SamplerDescriptor<'static> = wgpu::SamplerDescriptor {
-    label: Some("beamplay-pdf-trilinear"),
+    label: Some("beamplay-pdf-linear"),
     address_mode_u: wgpu::AddressMode::ClampToEdge,
     address_mode_v: wgpu::AddressMode::ClampToEdge,
     address_mode_w: wgpu::AddressMode::ClampToEdge,
     mag_filter: wgpu::FilterMode::Linear,
     min_filter: wgpu::FilterMode::Linear,
-    mipmap_filter: wgpu::FilterMode::Linear,
+    mipmap_filter: wgpu::FilterMode::Nearest,
     lod_min_clamp: 0.0,
-    lod_max_clamp: 32.0,
+    lod_max_clamp: 0.0,
     compare: None,
     anisotropy_clamp: 1,
     border_color: None,
@@ -1703,170 +2065,6 @@ fn pages_around(center: usize, total: usize) -> Vec<usize> {
         }
     }
     out
-}
-
-fn srgb_to_linear_lut() -> &'static [f32; 256] {
-    static LUT: OnceLock<[f32; 256]> = OnceLock::new();
-    LUT.get_or_init(|| {
-        let mut arr = [0.0f32; 256];
-        for (i, slot) in arr.iter_mut().enumerate() {
-            let s = i as f32 / 255.0;
-            *slot = if s <= 0.04045 {
-                s / 12.92
-            } else {
-                ((s + 0.055) / 1.055).powf(2.4)
-            };
-        }
-        arr
-    })
-}
-
-fn linear_to_srgb_lut() -> &'static [u8; 4096] {
-    static LUT: OnceLock<[u8; 4096]> = OnceLock::new();
-    LUT.get_or_init(|| {
-        let mut arr = [0u8; 4096];
-        for (i, slot) in arr.iter_mut().enumerate() {
-            let l = i as f32 / 4095.0;
-            let s = if l <= 0.0031308 {
-                l * 12.92
-            } else {
-                1.055 * l.powf(1.0 / 2.4) - 0.055
-            };
-            *slot = (s.clamp(0.0, 1.0) * 255.0).round() as u8;
-        }
-        arr
-    })
-}
-
-/// Fast sRGB-correct 2×2 box downsample for crisp LaTeX stroke preservation across mip levels.
-fn downsample_srgb_2x(src: &[u8], w: u32, h: u32) -> (u32, u32, Vec<u8>) {
-    let nw = (w / 2).max(1);
-    let nh = (h / 2).max(1);
-    let to_lin = srgb_to_linear_lut();
-    let to_srgb = linear_to_srgb_lut();
-    let mut dst = vec![0u8; (nw * nh * 4) as usize];
-
-    for y in 0..nh {
-        let sy0 = (y * 2).min(h - 1);
-        let sy1 = (y * 2 + 1).min(h - 1);
-        for x in 0..nw {
-            let sx0 = (x * 2).min(w - 1);
-            let sx1 = (x * 2 + 1).min(w - 1);
-
-            let i00 = ((sy0 * w + sx0) * 4) as usize;
-            let i10 = ((sy0 * w + sx1) * 4) as usize;
-            let i01 = ((sy1 * w + sx0) * 4) as usize;
-            let i11 = ((sy1 * w + sx1) * 4) as usize;
-
-            let r = 0.25 * (to_lin[src[i00] as usize] + to_lin[src[i10] as usize] + to_lin[src[i01] as usize] + to_lin[src[i11] as usize]);
-            let g = 0.25 * (to_lin[src[i00 + 1] as usize] + to_lin[src[i10 + 1] as usize] + to_lin[src[i01 + 1] as usize] + to_lin[src[i11 + 1] as usize]);
-            let b = 0.25 * (to_lin[src[i00 + 2] as usize] + to_lin[src[i10 + 2] as usize] + to_lin[src[i01 + 2] as usize] + to_lin[src[i11 + 2] as usize]);
-            let a = ((src[i00 + 3] as u16 + src[i10 + 3] as u16 + src[i01 + 3] as u16 + src[i11 + 3] as u16 + 2) / 4) as u8;
-
-            let out = ((y * nw + x) * 4) as usize;
-            dst[out] = to_srgb[(r.clamp(0.0, 1.0) * 4095.0) as usize];
-            dst[out + 1] = to_srgb[(g.clamp(0.0, 1.0) * 4095.0) as usize];
-            dst[out + 2] = to_srgb[(b.clamp(0.0, 1.0) * 4095.0) as usize];
-            dst[out + 3] = a;
-        }
-    }
-    (nw, nh, dst)
-}
-
-fn create_gpu_image(device: &wgpu::Device, queue: &wgpu::Queue, page: &RenderedPage) -> GpuImage {
-    create_mipmapped_rgba_texture(
-        device,
-        queue,
-        &format!("pdf-page-{}", page.page),
-        page.width,
-        page.height,
-        &page.rgba,
-    )
-}
-
-fn create_mipmapped_rgba_texture(
-    device: &wgpu::Device,
-    queue: &wgpu::Queue,
-    label: &str,
-    width: u32,
-    height: u32,
-    rgba: &[u8],
-) -> GpuImage {
-    let w0 = width.max(1);
-    let h0 = height.max(1);
-    let max_dim = w0.max(h0);
-    // 3 mip levels (1x, 0.5x, 0.25x) cover Presenter/Audience downscaling crisply without extra bloat.
-    let mip_level_count = (max_dim.ilog2().min(2) + 1).max(1);
-
-    let size = wgpu::Extent3d {
-        width: w0,
-        height: h0,
-        depth_or_array_layers: 1,
-    };
-    let texture = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some(label),
-        size,
-        mip_level_count,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: wgpu::TextureFormat::Rgba8UnormSrgb,
-        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-        view_formats: &[],
-    });
-
-    queue.write_texture(
-        wgpu::TexelCopyTextureInfo {
-            texture: &texture,
-            mip_level: 0,
-            origin: wgpu::Origin3d::ZERO,
-            aspect: wgpu::TextureAspect::All,
-        },
-        rgba,
-        wgpu::TexelCopyBufferLayout {
-            offset: 0,
-            bytes_per_row: Some(4 * w0),
-            rows_per_image: Some(h0),
-        },
-        size,
-    );
-
-    let mut prev_w = w0;
-    let mut prev_h = h0;
-    let mut owned_prev: Option<Vec<u8>> = None;
-    for level in 1..mip_level_count {
-        let src_slice = owned_prev.as_deref().unwrap_or(rgba);
-        let (nw, nh, next_buf) = downsample_srgb_2x(src_slice, prev_w, prev_h);
-        queue.write_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture: &texture,
-                mip_level: level,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            &next_buf,
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(4 * nw),
-                rows_per_image: Some(nh),
-            },
-            wgpu::Extent3d {
-                width: nw,
-                height: nh,
-                depth_or_array_layers: 1,
-            },
-        );
-        prev_w = nw;
-        prev_h = nh;
-        owned_prev = Some(next_buf);
-    }
-
-    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-    GpuImage {
-        texture,
-        view,
-        width: w0,
-        height: h0,
-    }
 }
 
 fn create_rgba_texture(

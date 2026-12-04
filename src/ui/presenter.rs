@@ -11,9 +11,9 @@ use crate::state::{
     ScriptKind, TextStyle, PEN_PALETTE, PEN_WIDTHS,
 };
 use crate::ui::{
-    draw_slide_surface, fit_rect, uv_array_to_rect, UiAction, ACCENT_CORAL, BG_CANVAS, BG_ELEVATED,
-    BG_PANEL, BG_TRAY, BORDER_SUBTLE, FONT_NOTES_BOLD, FONT_NOTES_ITALIC, FONT_NOTES_REGULAR,
-    TEXT_MUTED, TEXT_PRIMARY,
+    draw_slide_surface, fit_rect, snap_rect_to_pixels, UiAction, ACCENT_CORAL, BG_CANVAS,
+    BG_ELEVATED, BG_PANEL, BG_TRAY, BORDER_SUBTLE, FONT_NOTES_BOLD, FONT_NOTES_ITALIC,
+    FONT_NOTES_REGULAR, TEXT_MUTED, TEXT_PRIMARY,
 };
 
 #[derive(Clone, Copy)]
@@ -101,6 +101,7 @@ pub fn draw_presenter_ui(
     ctx: &egui::Context,
     state: &PresentationState,
     current_tex: Option<TextureId>,
+    notes_tex: Option<TextureId>,
     video_textures: &HashMap<usize, TextureId>,
     thumbnails: &HashMap<usize, TextureId>,
 ) -> Vec<UiAction> {
@@ -199,10 +200,18 @@ pub fn draw_presenter_ui(
         )
         .show(ctx, |ui| {
             if state.overview_open {
+                ui_temp_set(ctx, Id::new("beamplay_splitter_dragging"), false);
                 draw_overview_grid(ui, state, thumbnails, &mut actions);
             } else {
                 ui_temp_set(ctx, Id::new("beamplay_grid_scrolled"), false);
-                draw_main_workspace(ui, state, current_tex, video_textures, &mut actions);
+                draw_main_workspace(
+                    ui,
+                    state,
+                    current_tex,
+                    notes_tex,
+                    video_textures,
+                    &mut actions,
+                );
             }
 
             if state.help_open {
@@ -225,14 +234,10 @@ fn ui_temp_set<T: Clone + Send + Sync + 'static>(ctx: &egui::Context, id: Id, va
     ctx.data_mut(|d| d.insert_temp(id, val));
 }
 
-/// Record the physical pixel width needed for PDFium to render thumbnails at exact 1:1 native PPI.
-fn record_desired_thumb_phys_width(ctx: &egui::Context, logical_thumb_w: f32, layout: NotesLayout) {
-    let layout_x_mult = match layout {
-        NotesLayout::Right | NotesLayout::Left => 2.0,
-        _ => 1.0,
-    };
-    let raw = (logical_thumb_w * ctx.pixels_per_point() * layout_x_mult).ceil() as u32;
-    let quantized = (raw.div_ceil(64) * 64).clamp(320, 1920);
+/// Record the physical pixel width needed for PDFium to render cropped slide thumbnails at 1:1 native PPI.
+fn record_desired_thumb_phys_width(ctx: &egui::Context, logical_thumb_w: f32) {
+    let raw = (logical_thumb_w * ctx.pixels_per_point()).ceil() as u32;
+    let quantized = (raw.div_ceil(64) * 64).clamp(160, 1280);
     ui_temp_set(ctx, Id::new("beamplay_desired_thumb_phys_w"), quantized);
 }
 
@@ -1343,12 +1348,14 @@ fn draw_main_workspace(
     ui: &mut Ui,
     state: &PresentationState,
     current_tex: Option<TextureId>,
+    notes_tex: Option<TextureId>,
     video_textures: &HashMap<usize, TextureId>,
     actions: &mut Vec<UiAction>,
 ) {
     let avail = ui.available_rect_before_wrap();
 
     if !state.notes_layout.has_notes() {
+        ui_temp_set(ui.ctx(), Id::new("beamplay_splitter_dragging"), false);
         draw_current_slide_column(ui, avail, state, current_tex, video_textures, actions);
         return;
     }
@@ -1392,6 +1399,7 @@ fn draw_main_workspace(
         left_ratio = default_ratio;
     }
     ui_temp_set(ui.ctx(), ratio_id, left_ratio);
+    ui_temp_set(ui.ctx(), Id::new("beamplay_splitter_dragging"), resp.dragged());
 
     let line_col = if resp.dragged() {
         ACCENT_CORAL
@@ -1416,7 +1424,7 @@ fn draw_main_workspace(
     );
 
     draw_current_slide_column(ui, left_rect, state, current_tex, video_textures, actions);
-    draw_full_notes_column(ui, right_rect, state, current_tex, actions);
+    draw_full_notes_column(ui, right_rect, state, notes_tex, actions);
 }
 
 fn draw_current_slide_column(
@@ -1645,12 +1653,12 @@ fn draw_full_notes_column(
     ui: &mut Ui,
     rect: Rect,
     state: &PresentationState,
-    current_tex: Option<TextureId>,
+    notes_tex: Option<TextureId>,
     actions: &mut Vec<UiAction>,
 ) {
-    let Some(notes_uv) = state.notes_layout.notes_uv() else {
+    if state.notes_layout.notes_uv().is_none() {
         return;
-    };
+    }
 
     let header_h = 34.0;
     let text_size_id = Id::new("beamplay_notes_font_size");
@@ -1777,34 +1785,44 @@ fn draw_full_notes_column(
         NotesViewMode::PdfPage => {
             let (pw, ph) = state.current_page_size();
             let aspect = state.notes_layout.content_aspect(pw, ph);
+            let ppp = ui.ctx().pixels_per_point();
+            let full_uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
 
             if (pdf_zoom - 1.0).abs() < 0.01 {
                 let fit = fit_rect(content_rect, aspect);
-                let aligned = Rect::from_min_size(
-                    Pos2::new(
-                        content_rect.left() + (content_rect.width() - fit.width()) * 0.5,
-                        content_rect.top(),
+                let aligned = snap_rect_to_pixels(
+                    Rect::from_min_size(
+                        Pos2::new(
+                            content_rect.left() + (content_rect.width() - fit.width()) * 0.5,
+                            content_rect.top(),
+                        ),
+                        fit.size(),
                     ),
-                    fit.size(),
+                    ppp,
                 );
+                let desired_notes_w = (aligned.width() * ppp).round().clamp(320.0, 3840.0) as u32;
+                ui_temp_set(ui.ctx(), Id::new("beamplay_desired_notes_phys_w"), desired_notes_w);
                 let painter = ui.painter_at(content_rect);
-                if let Some(tex) = current_tex {
-                    painter.image(tex, aligned, uv_array_to_rect(notes_uv), Color32::WHITE);
+                if let Some(tex) = notes_tex {
+                    painter.image(tex, aligned, full_uv, Color32::WHITE);
                 } else {
                     painter.rect_filled(aligned, 2.0, BG_PANEL);
                 }
             } else {
+                let base = fit_rect(content_rect, aspect).size();
+                let sz = base * pdf_zoom;
+                let desired_notes_w =
+                    (((sz.x * ppp).ceil() as u32).div_ceil(64) * 64).clamp(320, 3840);
+                ui_temp_set(ui.ctx(), Id::new("beamplay_desired_notes_phys_w"), desired_notes_w);
                 let mut child = ui.new_child(egui::UiBuilder::new().max_rect(content_rect));
                 egui::ScrollArea::both()
                     .id_salt("beamplay_notes_pdf_scroll")
                     .auto_shrink([false, false])
                     .show(&mut child, |ui| {
-                        let base = fit_rect(content_rect, aspect).size();
-                        let sz = base * pdf_zoom;
                         let (r, _) = ui.allocate_exact_size(sz, Sense::hover());
-                        if let Some(tex) = current_tex {
-                            ui.painter()
-                                .image(tex, r, uv_array_to_rect(notes_uv), Color32::WHITE);
+                        let r = snap_rect_to_pixels(r, ppp);
+                        if let Some(tex) = notes_tex {
+                            ui.painter().image(tex, r, full_uv, Color32::WHITE);
                         }
                     });
             }
@@ -2054,7 +2072,7 @@ fn draw_bottom_filmstrip(
     let (cur_pw, cur_ph) = state.current_page_size();
     let cur_aspect = state.notes_layout.content_aspect(cur_pw, cur_ph).clamp(0.8, 2.2);
     let est_thumb_w = (thumb_h * cur_aspect).max(56.0);
-    record_desired_thumb_phys_width(ui.ctx(), est_thumb_w, state.notes_layout);
+    record_desired_thumb_phys_width(ui.ctx(), est_thumb_w);
 
     // Keep current slide centered as close as possible to the left-side golden ratio (1 - 1/φ ≈ 38.2%),
     // clamped cleanly to [0, max_scroll] so start/end slides never leave empty void.
@@ -2101,14 +2119,17 @@ fn draw_bottom_filmstrip(
                     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                 }
 
-                    let thumb_rect = Rect::from_min_size(rect.min, Vec2::new(thumb_w, thumb_h));
+                    let thumb_rect = snap_rect_to_pixels(
+                        Rect::from_min_size(rect.min, Vec2::new(thumb_w, thumb_h)),
+                        ui.ctx().pixels_per_point(),
+                    );
                     let painter = ui.painter();
 
                     if let Some(&tex) = thumbnails.get(&page) {
                         painter.image(
                             tex,
                             thumb_rect,
-                            uv_array_to_rect(state.notes_layout.content_uv()),
+                            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
                             Color32::WHITE,
                         );
                     } else {
@@ -2189,7 +2210,7 @@ fn draw_overview_grid(
     let avail = (ui.available_width() - 20.0).max(280.0);
     let cols = ((avail / grid_size.target_width()).floor() as usize).clamp(min_cols, max_cols);
     let thumb_w = ((avail - gap * (cols as f32 - 1.0)) / cols as f32).max(110.0);
-    record_desired_thumb_phys_width(ui.ctx(), thumb_w, state.notes_layout);
+    record_desired_thumb_phys_width(ui.ctx(), thumb_w);
     let label_h = 20.0;
 
     let scrolled_id = Id::new("beamplay_grid_scrolled");
@@ -2225,15 +2246,17 @@ fn draw_overview_grid(
                                     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                                 }
 
-                                let thumb_rect =
-                                    Rect::from_min_size(rect.min, Vec2::new(thumb_w, thumb_h));
+                                let thumb_rect = snap_rect_to_pixels(
+                                    Rect::from_min_size(rect.min, Vec2::new(thumb_w, thumb_h)),
+                                    ui.ctx().pixels_per_point(),
+                                );
                                 let painter = ui.painter();
 
                                 if let Some(&tex) = thumbnails.get(&page) {
                                     painter.image(
                                         tex,
                                         thumb_rect,
-                                        uv_array_to_rect(state.notes_layout.content_uv()),
+                                        Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
                                         Color32::WHITE,
                                     );
                                 } else {

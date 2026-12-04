@@ -11,7 +11,9 @@ use crate::state::{NoteBlock, NotesLayout, PageTextLayout};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum RenderKind {
-    Full,
+    Audience,
+    Presenter,
+    NotesPage,
     Thumbnail,
 }
 
@@ -19,6 +21,8 @@ pub enum RenderKind {
 pub struct RenderRequest {
     pub page: usize,
     pub target_width: u32,
+    /// Normalized top-left crop region `[u0, v0, u1, v1]` in `[0..1]`.
+    pub crop_uv: [f32; 4],
     pub kind: RenderKind,
     pub high_priority: bool,
     pub generation: u64,
@@ -142,18 +146,9 @@ impl PdfWorker {
                     };
 
                     if let Ok(page) = document.pages().get(req.page as u16) {
-                        let target_w = req.target_width.clamp(64, 6144) as i32;
-                        let config = PdfRenderConfig::new()
-                            .set_target_width(target_w)
-                            .set_maximum_height(4096)
-                            .render_form_data(true)
-                            .render_annotations(true)
-                            .use_lcd_text_rendering(true);
-
-                        if let Ok(bitmap) = page.render_with_config(&config) {
-                            let width = bitmap.width() as u32;
-                            let height = bitmap.height() as u32;
-                            let rgba = bitmap.as_rgba_bytes().to_vec();
+                        if let Ok((width, height, rgba)) =
+                            render_page_cropped(&page, req.target_width, req.crop_uv)
+                        {
                             let _ = out_tx.send(WorkerOutput::Page(RenderedPage {
                                 page: req.page,
                                 kind: req.kind,
@@ -162,8 +157,9 @@ impl PdfWorker {
                                 rgba,
                                 generation: req.generation,
                             }));
-                            // Extract character layout once per full-res page (<0.5ms) for instant text highlighting
-                            if req.kind == RenderKind::Full && extracted_text_pages.insert(req.page)
+                            // Extract character layout once per page (<0.5ms) for instant text highlighting
+                            if matches!(req.kind, RenderKind::Audience | RenderKind::Presenter)
+                                && extracted_text_pages.insert(req.page)
                             {
                                 let layout = extract_page_text_layout(&document, req.page);
                                 let _ = out_tx.send(WorkerOutput::TextLayout {
@@ -196,6 +192,7 @@ impl PdfWorker {
         &mut self,
         page: usize,
         target_width: u32,
+        crop_uv: [f32; 4],
         kind: RenderKind,
         high_priority: bool,
         generation: u64,
@@ -207,6 +204,7 @@ impl PdfWorker {
         let _ = self.cmd_tx.send(WorkerCommand::Render(RenderRequest {
             page,
             target_width,
+            crop_uv,
             kind,
             high_priority,
             generation,
@@ -300,4 +298,135 @@ fn load_pdfium() -> Result<Pdfium> {
         "Could not locate PDFium shared library (libpdfium.dylib / libpdfium.so). \
          Run `./scripts/fetch-pdfium.sh` or set PDFIUM_LIB_DIR."
     ))
+}
+
+/// Render a page (or a normalized top-left sub-region `crop_uv = [u0, v0, u1, v1]`) at exact
+/// pixel dimensions with crisp grayscale anti-aliasing (no LCD subpixel fringing on Retina).
+fn render_page_cropped(
+    page: &PdfPage<'_>,
+    target_width: u32,
+    crop_uv: [f32; 4],
+) -> Result<(u32, u32, Vec<u8>)> {
+    let pw = page.width().value.max(1.0);
+    let ph = page.height().value.max(1.0);
+    let u0 = crop_uv[0].clamp(0.0, 1.0);
+    let v0 = crop_uv[1].clamp(0.0, 1.0);
+    let u1 = crop_uv[2].clamp(u0 + 0.01, 1.0);
+    let v1 = crop_uv[3].clamp(v0 + 0.01, 1.0);
+
+    let crop_w_pts = pw * (u1 - u0);
+    let crop_h_pts = ph * (v1 - v0);
+
+    let mut out_w = target_width.clamp(64, 4096);
+    let mut out_h = ((out_w as f32) * crop_h_pts / crop_w_pts)
+        .round()
+        .max(1.0) as u32;
+    if out_h > 4096 {
+        out_h = 4096;
+        out_w = ((out_h as f32) * crop_w_pts / crop_h_pts)
+            .round()
+            .clamp(1.0, 4096.0) as u32;
+    }
+
+    let is_full_page = u0 <= 1e-4 && v0 <= 1e-4 && u1 >= 1.0 - 1e-4 && v1 >= 1.0 - 1e-4;
+    let config = if is_full_page {
+        PdfRenderConfig::new()
+            .set_target_size(out_w as i32, out_h as i32)
+            .render_form_data(true)
+            .render_annotations(true)
+            .use_lcd_text_rendering(false)
+    } else {
+        let scale_x = out_w as f32 / crop_w_pts;
+        let scale_y = out_h as f32 / crop_h_pts;
+        let tx = -u0 * pw * scale_x;
+        let ty = -v0 * ph * scale_y;
+        PdfRenderConfig::new()
+            .set_fixed_size(out_w as i32, out_h as i32)
+            .render_annotations(true)
+            .use_lcd_text_rendering(false)
+            .transform(scale_x, 0.0, 0.0, scale_y, tx, ty)
+            .map_err(|e| anyhow!("PDF render transform failed: {e}"))?
+            .clip(0, 0, out_w as i32, out_h as i32)
+    };
+
+    let bitmap = page
+        .render_with_config(&config)
+        .map_err(|e| anyhow!("PDFium render failed: {e}"))?;
+    Ok((
+        bitmap.width() as u32,
+        bitmap.height() as u32,
+        bitmap.as_rgba_bytes().to_vec(),
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cropped_halves_match_full_double_width_page() {
+        let pdf_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("demo/slides.pdf");
+        if !pdf_path.exists() {
+            return;
+        }
+        let Ok(pdfium) = load_pdfium() else {
+            return;
+        };
+        let doc = pdfium.load_pdf_from_file(&pdf_path, None).unwrap();
+        let page = doc.pages().get(1).unwrap();
+
+        let (fw, fh, full) = render_page_cropped(&page, 640, [0.0, 0.0, 1.0, 1.0]).unwrap();
+        let half_w = fw / 2;
+        let (lw, lh, left) = render_page_cropped(&page, half_w, [0.0, 0.0, 0.5, 1.0]).unwrap();
+        let (rw, rh, right) = render_page_cropped(&page, half_w, [0.5, 0.0, 1.0, 1.0]).unwrap();
+
+        assert_eq!((lw, lh), (half_w, fh));
+        assert_eq!((rw, rh), (half_w, fh));
+
+        // Compare mean absolute RGB diff against slicing the full render (should be ~0)
+        let mut left_diff: u64 = 0;
+        let mut right_diff: u64 = 0;
+        for y in 0..fh as usize {
+            for x in 0..half_w as usize {
+                for c in 0..3 {
+                    let li = (y * half_w as usize + x) * 4 + c;
+                    let fli = (y * fw as usize + x) * 4 + c;
+                    let fri = (y * fw as usize + (x + half_w as usize)) * 4 + c;
+                    left_diff += (left[li] as i32 - full[fli] as i32).unsigned_abs() as u64;
+                    right_diff += (right[li] as i32 - full[fri] as i32).unsigned_abs() as u64;
+                }
+            }
+        }
+        let samples = (fh as u64) * (half_w as u64) * 3;
+        let mean_left = left_diff as f64 / samples as f64;
+        let mean_right = right_diff as f64 / samples as f64;
+        assert!(mean_left < 2.0, "left crop diverged: mean_diff={mean_left:.2}");
+        assert!(mean_right < 2.0, "right crop diverged: mean_diff={mean_right:.2}");
+
+        // Also verify vertical top/bottom half crops (`NotesLayout::Top` / `Bottom`)
+        let half_h = fh / 2;
+        let (tw, th, top) = render_page_cropped(&page, fw, [0.0, 0.0, 1.0, 0.5]).unwrap();
+        let (bw, bh, bottom) = render_page_cropped(&page, fw, [0.0, 0.5, 1.0, 1.0]).unwrap();
+        assert_eq!((tw, th), (fw, half_h));
+        assert_eq!((bw, bh), (fw, half_h));
+
+        let mut top_diff: u64 = 0;
+        let mut bottom_diff: u64 = 0;
+        for y in 0..half_h as usize {
+            for x in 0..fw as usize {
+                for c in 0..3 {
+                    let ti = (y * fw as usize + x) * 4 + c;
+                    let fti = (y * fw as usize + x) * 4 + c;
+                    let fbi = ((y + half_h as usize) * fw as usize + x) * 4 + c;
+                    top_diff += (top[ti] as i32 - full[fti] as i32).unsigned_abs() as u64;
+                    bottom_diff += (bottom[ti] as i32 - full[fbi] as i32).unsigned_abs() as u64;
+                }
+            }
+        }
+        let vsamples = (half_h as u64) * (fw as u64) * 3;
+        let mean_top = top_diff as f64 / vsamples as f64;
+        let mean_bottom = bottom_diff as f64 / vsamples as f64;
+        assert!(mean_top < 2.0, "top crop diverged: mean_diff={mean_top:.2}");
+        assert!(mean_bottom < 2.0, "bottom crop diverged: mean_diff={mean_bottom:.2}");
+    }
 }

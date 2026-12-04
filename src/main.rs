@@ -57,7 +57,7 @@ fn run_inspect(pdf_path: &Path, notes_mode: NotesMode) -> Result<()> {
 
     // Benchmark first-page Retina render + Beamer notes text extraction
     let rt0 = Instant::now();
-    worker.request(0, 2400, RenderKind::Full, true, 1);
+    worker.request(0, 2400, layout.content_uv(), RenderKind::Audience, true, 1);
     if layout.has_notes() {
         worker.request_notes_extraction(layout);
     }

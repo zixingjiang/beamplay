@@ -304,8 +304,15 @@ pub fn fit_rect(container: Rect, aspect: f32) -> Rect {
     Rect::from_center_size(container.center(), Vec2::new(w, h))
 }
 
-pub fn uv_array_to_rect(uv: [f32; 4]) -> Rect {
-    Rect::from_min_max(Pos2::new(uv[0], uv[1]), Pos2::new(uv[2], uv[3]))
+/// Snap a logical rectangle's origin and size to exact physical display pixels so 1:1 textures
+/// sample without sub-pixel bilinear blur.
+pub fn snap_rect_to_pixels(rect: Rect, pixels_per_point: f32) -> Rect {
+    let ppp = pixels_per_point.max(1.0);
+    let min_x = (rect.left() * ppp).round() / ppp;
+    let min_y = (rect.top() * ppp).round() / ppp;
+    let w = (rect.width() * ppp).round().max(1.0) / ppp;
+    let h = (rect.height() * ppp).round().max(1.0) / ppp;
+    Rect::from_min_size(Pos2::new(min_x, min_y), Vec2::new(w, h))
 }
 
 pub fn sub_rect(parent: Rect, norm: [f32; 4]) -> Rect {
@@ -343,7 +350,12 @@ pub fn draw_slide_surface(
 ) -> Rect {
     let (pw, ph) = state.page_size(page);
     let aspect = state.notes_layout.content_aspect(pw, ph);
-    let slide_rect = fit_rect(container, aspect);
+    let ppp = ui.ctx().pixels_per_point();
+    let slide_rect = snap_rect_to_pixels(fit_rect(container, aspect), ppp);
+    let desired_phys_w = (slide_rect.width() * ppp).round().clamp(64.0, 3840.0) as u32;
+    ui.ctx().data_mut(|d| {
+        d.insert_temp(egui::Id::new("beamplay_desired_slide_phys_w"), desired_phys_w);
+    });
     let painter = ui.painter_at(container);
 
     // Subtle matte backdrop & frame
@@ -351,9 +363,9 @@ pub fn draw_slide_surface(
         painter.rect_filled(slide_rect.expand(1.0), 4.0, BORDER_SUBTLE);
     }
 
+    let full_uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
     if let Some(tex_id) = slide_tex {
-        let uv = uv_array_to_rect(state.notes_layout.content_uv());
-        painter.image(tex_id, slide_rect, uv, Color32::WHITE);
+        painter.image(tex_id, slide_rect, full_uv, Color32::WHITE);
     } else {
         painter.rect_filled(slide_rect, 2.0, Color32::from_rgb(28, 31, 38));
         painter.text(
@@ -366,14 +378,13 @@ pub fn draw_slide_surface(
     }
 
     // Selected PDF text highlights — background-only Multiply/Screen shader so foreground text
-    // stays crisp (black stays pure black on light slides; white stays pure white on dark headers)
+    // stays crisp (black stays pure black on light slides; white stays pure white on dark headers).
+    // Because the slide texture is already cropped to slide content, UV space is [0..1] x [0..1].
     if page == state.current_page && !state.text_selections.is_empty() {
         if let (Some(_), Some(layout)) = (slide_tex, state.page_text_layouts.get(&page)) {
-            let content_uv = state.notes_layout.content_uv();
+            let content_uv = [0.0, 0.0, 1.0, 1.0];
             let sw = slide_rect.width().max(1.0);
             let sh = slide_rect.height().max(1.0);
-            let u_span = content_uv[2] - content_uv[0];
-            let v_span = content_uv[3] - content_uv[1];
 
             let mut rects = Vec::new();
             for &sel in &state.text_selections {
@@ -384,10 +395,10 @@ pub fn draw_slide_surface(
                     if !sr.is_positive() {
                         continue;
                     }
-                    let u0 = content_uv[0] + ((sr.left() - slide_rect.left()) / sw) * u_span;
-                    let v0 = content_uv[1] + ((sr.top() - slide_rect.top()) / sh) * v_span;
-                    let u1 = content_uv[0] + ((sr.right() - slide_rect.left()) / sw) * u_span;
-                    let v1 = content_uv[1] + ((sr.bottom() - slide_rect.top()) / sh) * v_span;
+                    let u0 = (sr.left() - slide_rect.left()) / sw;
+                    let v0 = (sr.top() - slide_rect.top()) / sh;
+                    let u1 = (sr.right() - slide_rect.left()) / sw;
+                    let v1 = (sr.bottom() - slide_rect.top()) / sh;
                     rects.push(highlight::HighlightRect {
                         screen_rect: sr,
                         uv_rect: [u0, v0, u1, v1],
