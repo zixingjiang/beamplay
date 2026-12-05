@@ -2332,67 +2332,182 @@ fn draw_overview_grid(
 }
 
 fn draw_help_overlay(ui: &mut Ui, actions: &mut Vec<UiAction>) {
-    let screen = ui.max_rect();
-    let painter = ui.painter();
-    painter.rect_filled(screen, 0.0, Color32::from_rgba_unmultiplied(6, 7, 10, 195));
+    let screen = ui.clip_rect();
 
-    let modal_size = Vec2::new(460.0_f32.min(screen.width() - 32.0), 400.0);
-    let modal = Rect::from_center_size(screen.center(), modal_size);
-    painter.rect_filled(modal, CornerRadius::same(12), BG_PANEL);
-    painter.rect_stroke(
-        modal,
-        CornerRadius::same(12),
-        Stroke::new(1.0, BORDER_SUBTLE),
-        egui::StrokeKind::Inside,
-    );
-
-    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(modal.shrink(20.0)));
-    child.vertical(|ui| {
-        ui.horizontal(|ui| {
-            ui.label(
-                RichText::new("BeamPlay Shortcuts")
-                    .size(16.0)
-                    .strong()
-                    .color(TEXT_PRIMARY),
-            );
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.button("✕").clicked() {
-                    actions.push(UiAction::ToggleHelp);
-                }
-            });
+    // Dimmed backdrop in Middle layer blocks underlying slide hover/clicks and dismisses on click-outside
+    egui::Area::new(Id::new("beamplay_help_scrim_area"))
+        .order(egui::Order::Middle)
+        .fixed_pos(screen.min)
+        .interactable(true)
+        .show(ui.ctx(), |ui| {
+            let (rect, resp) = ui.allocate_exact_size(screen.size(), Sense::click());
+            ui.painter()
+                .rect_filled(rect, 0.0, Color32::from_rgba_unmultiplied(6, 7, 10, 195));
+            if resp.clicked() {
+                actions.push(UiAction::ToggleHelp);
+            }
         });
-        ui.add_space(10.0);
 
-        let rows = [
-            ("→ / ↓ / Space / PgDn", "Next slide"),
-            ("← / ↑ / Backspace / PgUp", "Previous slide"),
-            ("Home / End", "First / Last slide"),
-            ("V  /  Shift+V", "Play/Pause focused video / all videos on slide"),
-            ("[  /  ]", "Seek video -5s / +5s"),
-            ("-  /  =", "Video playback speed slower / faster"),
-            ("M  /  O", "Mute / Loop video"),
-            ("N  /  E", "Notes layout / Text vs PDF notes"),
-            ("F  /  S", "Fullscreen / Swap monitors"),
-            ("Drag text (Cursor)", "Highlight slide text (Shift+drag keeps multiple)"),
-            ("L  /  P  /  D  /  X", "Laser / Pen / Marker / Eraser"),
-            ("Z  /  C", "Undo stroke / Clear slide drawings"),
-            ("B  /  W", "Blackout / Whiteout screen"),
-            ("G  /  Tab", "Toggle full slide grid"),
-            ("T  /  R", "Pause / Reset timer"),
-            ("Esc  /  Q", "Pointer mode / Close overlay / Quit"),
-        ];
+    let nav_rows = [
+        ("→ / ↓ / Space / PgDn", "Next slide"),
+        ("← / ↑ / Backspace / PgUp", "Previous slide"),
+        ("Home / End", "First / Last slide"),
+        ("G / Tab", "Toggle full slide grid"),
+    ];
 
-        egui::Grid::new("help_grid")
+    let view_rows = [
+        ("N / E", "Notes layout / Text vs PDF notes"),
+        ("F / S", "Fullscreen / Swap monitors"),
+        ("B / W", "Blackout / Whiteout screen"),
+        ("T / R", "Pause / Reset timer"),
+    ];
+
+    let media_rows = [
+        ("V / Shift+V", "Play/Pause video / all videos"),
+        ("[ / ]", "Seek video -5s / +5s"),
+        ("- / =", "Video speed slower / faster"),
+        ("M / O", "Mute / Loop video"),
+    ];
+
+    let annot_rows = [
+        ("Drag text", "Highlight text (Shift: multiple)"),
+        ("L / P / D / X", "Laser / Pen / Marker / Eraser"),
+        ("Z / C", "Undo stroke / Clear drawings"),
+        ("Esc / Q", "Cursor mode / Close / Quit"),
+    ];
+
+    let draw_column = |ui: &mut Ui,
+                       grid_id: &str,
+                       top_title: &str,
+                       top_rows: &[(&str, &str)],
+                       bot_title: &str,
+                       bot_rows: &[(&str, &str)]| {
+        egui::Grid::new(grid_id)
             .num_columns(2)
-            .spacing(Vec2::new(18.0, 6.0))
+            .spacing(Vec2::new(14.0, 7.0))
             .show(ui, |ui| {
-                for (k, desc) in rows {
+                ui.label(RichText::new(top_title).size(10.5).strong().color(TEXT_MUTED));
+                ui.label("");
+                ui.end_row();
+                for &(k, desc) in top_rows {
+                    ui.label(RichText::new(k).monospace().size(12.0).color(ACCENT_CORAL));
+                    ui.label(RichText::new(desc).size(12.5).color(TEXT_PRIMARY));
+                    ui.end_row();
+                }
+
+                // Subtle vertical break between the two groups in this column
+                ui.add_space(8.0);
+                ui.add_space(8.0);
+                ui.end_row();
+
+                ui.label(RichText::new(bot_title).size(10.5).strong().color(TEXT_MUTED));
+                ui.label("");
+                ui.end_row();
+                for &(k, desc) in bot_rows {
                     ui.label(RichText::new(k).monospace().size(12.0).color(ACCENT_CORAL));
                     ui.label(RichText::new(desc).size(12.5).color(TEXT_PRIMARY));
                     ui.end_row();
                 }
             });
-    });
+    };
+
+    let center_offset = screen.center() - ui.ctx().screen_rect().center();
+
+    egui::Area::new(Id::new("beamplay_help_modal"))
+        .order(egui::Order::Foreground)
+        .anchor(Align2::CENTER_CENTER, center_offset)
+        .interactable(true)
+        .show(ui.ctx(), |ui| {
+            egui::Frame::NONE
+                .fill(BG_PANEL)
+                .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+                .corner_radius(CornerRadius::same(12))
+                .inner_margin(egui::Margin::same(22))
+                .show(ui, |ui| {
+                    ui.vertical(|ui| {
+                        let header_top = ui.cursor().top();
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(260.0, 24.0),
+                            Layout::left_to_right(Align::Center),
+                            |ui| {
+                                ui.label(
+                                    RichText::new("BeamPlay Shortcuts")
+                                        .size(16.0)
+                                        .strong()
+                                        .color(TEXT_PRIMARY),
+                                );
+                            },
+                        );
+                        ui.add_space(12.0);
+
+                        // Balanced 2×2 four-group layout so all shortcuts are visible at a glance
+                        let body_resp = ui.horizontal_top(|ui| {
+                            let left_resp = ui.vertical(|ui| {
+                                draw_column(
+                                    ui,
+                                    "help_grid_left",
+                                    "NAVIGATION",
+                                    &nav_rows,
+                                    "VIEW",
+                                    &view_rows,
+                                );
+                            });
+
+                            ui.add_space(14.0);
+                            let sep_h = left_resp.response.rect.height().max(200.0);
+                            let (sep_rect, _) =
+                                ui.allocate_exact_size(Vec2::new(1.0, sep_h), Sense::hover());
+                            ui.painter().line_segment(
+                                [sep_rect.center_top(), sep_rect.center_bottom()],
+                                Stroke::new(1.0, BORDER_SUBTLE),
+                            );
+                            ui.add_space(14.0);
+
+                            ui.vertical(|ui| {
+                                draw_column(
+                                    ui,
+                                    "help_grid_right",
+                                    "MEDIA",
+                                    &media_rows,
+                                    "ANNOTATIONS",
+                                    &annot_rows,
+                                );
+                            });
+                        });
+
+                        // Crisp vector close button flush with the right edge of the 2-column body
+                        let btn_rect = Rect::from_min_size(
+                            Pos2::new(body_resp.response.rect.right() - 24.0, header_top),
+                            Vec2::splat(24.0),
+                        );
+                        let resp =
+                            ui.interact(btn_rect, Id::new("beamplay_help_close"), Sense::click());
+                        if resp.hovered() {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
+                        let bg = if resp.hovered() {
+                            Color32::from_rgb(56, 58, 66)
+                        } else {
+                            BG_ELEVATED
+                        };
+                        let fg = if resp.hovered() {
+                            Color32::WHITE
+                        } else {
+                            TEXT_MUTED
+                        };
+                        let p = ui.painter();
+                        p.rect_filled(btn_rect, CornerRadius::same(6), bg);
+                        let c = btn_rect.center();
+                        let d = 4.5;
+                        let st = Stroke::new(1.6, fg);
+                        p.line_segment([c + Vec2::new(-d, -d), c + Vec2::new(d, d)], st);
+                        p.line_segment([c + Vec2::new(d, -d), c + Vec2::new(-d, d)], st);
+                        if resp.clicked() {
+                            actions.push(UiAction::ToggleHelp);
+                        }
+                    });
+                });
+        });
 }
 
 fn draw_toast(ui: &mut Ui, message: &str) {
